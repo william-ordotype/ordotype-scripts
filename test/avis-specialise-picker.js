@@ -8,7 +8,9 @@
  *   - un code accentué envoyé décomposé (macOS) doit rester reconnu, Omnidoc refusant l'autre ;
  *   - un code inconnu ou un slug de fiche trafiqué doivent être ignorés, jamais recopiés ;
  *   - le bouton reste inactif tant qu'aucune spécialité n'est choisie ;
- *   - la page fonctionne même si error-reporter.js est bloqué.
+ *   - la page fonctionne même si error-reporter.js est bloqué ;
+ *   - les blocs étant des éléments Webflow natifs, leur classe (display:flex) l'emporte sur [hidden] :
+ *     un bloc masqué doit aussi recevoir display:none, et le bouton inactif la classe is-disabled.
  *
  * Usage : node test/avis-specialise-picker.js
  */
@@ -50,6 +52,11 @@ let r = jouer('?specialites=pneumo,allergo&fiche=asthme');
 let radios = r.d.querySelectorAll('#omd-options input[type=radio]');
 verifier('choix : deux boutons radio', radios.length === 2, radios.length);
 verifier('choix : la première cochée', radios[0].checked && radios[0].value === 'pneumo');
+verifier('choix : classes Webflow des options',
+  r.d.querySelectorAll('#omd-options > .omnidoc_option > .omnidoc_radio + .omnidoc_option-name + .omnidoc_option-hint').length === 2);
+verifier('choix : bouton actif', !r.d.getElementById('omd-continue').classList.contains('is-disabled'));
+verifier('choix : liste et options visibles',
+  r.d.getElementById('omd-options').style.display === '' && r.d.getElementById('omd-other-wrap').style.display === '');
 verifier('choix : lien vers pneumologie', lien(r) === OMNIDOC + 'pneumo', lien(r));
 verifier('choix : les deux retirées de la liste déroulante',
   !r.d.querySelector('#omd-other option[value=pneumo]') && !r.d.querySelector('#omd-other option[value=allergo]'));
@@ -60,7 +67,7 @@ radios[1].checked = true;
 radios[1].dispatchEvent(new r.w.Event('change'));
 verifier('choix : cocher la seconde change le lien', lien(r).endsWith('specialty=allergo'), lien(r));
 verifier('choix : une seule ligne surlignée',
-  r.d.querySelectorAll('.omd-option.is-checked').length === 1 && r.d.querySelector('.omd-option.is-checked input').value === 'allergo');
+  r.d.querySelectorAll('.omnidoc_option.is-checked').length === 1 && r.d.querySelector('.omnidoc_option.is-checked input').value === 'allergo');
 
 let select = r.d.getElementById('omd-other');
 select.value = 'gastro_hépato';
@@ -102,16 +109,24 @@ verifier('mesure : liste libre, pas de présélection',
 r = jouer('?specialites=gastro_h%C3%A9pato&fiche=cirrhose');
 verifier('une seule : pas de bouton radio', r.d.querySelectorAll('#omd-options input').length === 0);
 verifier('une seule : spécialité affichée',
-  r.d.querySelector('.omd-option.is-checked .omd-option-name').textContent === 'Gastro-entérologie et hépatologie');
-verifier('une seule : liste repliée', r.d.getElementById('omd-other-wrap').hidden === true);
+  r.d.querySelector('.omnidoc_option.is-checked .omnidoc_option-name').textContent === 'Gastro-entérologie et hépatologie');
+verifier('une seule : liste repliée',
+  r.d.getElementById('omd-other-wrap').hidden === true && r.d.getElementById('omd-other-wrap').style.display === 'none');
 verifier('une seule : lien vers gastro', lien(r).endsWith('specialty=gastro_h%C3%A9pato'), lien(r));
-r.d.querySelector('.omd-change').click();
-verifier('une seule : « Changer » déplie la liste', r.d.getElementById('omd-other-wrap').hidden === false);
+r.d.querySelector('.omnidoc_change').click();
+verifier('une seule : « Changer » déplie la liste',
+  r.d.getElementById('omd-other-wrap').hidden === false && r.d.getElementById('omd-other-wrap').style.display === '');
+verifier('une seule : « Changer » annonce la liste ouverte',
+  r.d.querySelector('.omnidoc_change').getAttribute('aria-expanded') === 'true');
+r.d.querySelector('.omnidoc_change').click();
+verifier('une seule : second clic sur « Changer » replie la liste',
+  r.d.getElementById('omd-other-wrap').hidden === true && r.d.getElementById('omd-other-wrap').style.display === 'none');
+r.d.querySelector('.omnidoc_change').click();
 select = r.d.getElementById('omd-other');
 select.value = 'hemato';
 select.dispatchEvent(new r.w.Event('change'));
 verifier('une seule : le nom affiché suit le changement',
-  r.d.querySelector('.omd-option-name').textContent === 'Hématologie' && lien(r).endsWith('specialty=hemato'));
+  r.d.querySelector('.omnidoc_option-name').textContent === 'Hématologie' && lien(r).endsWith('specialty=hemato'));
 
 // Le même code accentué, envoyé décomposé (NFD) : doit rester reconnu.
 r = jouer('?specialites=' + encodeURIComponent('gastro_hépato'.normalize('NFD')));
@@ -119,8 +134,12 @@ verifier('accent décomposé reconnu', lien(r) === OMNIDOC + 'gastro_h%C3%A9pato
 
 // Aucune spécialité : liste seule, bouton inactif tant que rien n'est choisi.
 r = jouer('');
-verifier('libre : pas de liste de spécialités de fiche', r.d.getElementById('omd-options').hidden === true);
-verifier('libre : bouton inactif', r.d.getElementById('omd-continue').getAttribute('aria-disabled') === 'true');
+verifier('libre : pas de liste de spécialités de fiche',
+  r.d.getElementById('omd-options').hidden === true && r.d.getElementById('omd-options').style.display === 'none');
+verifier('libre : bouton inactif',
+  r.d.getElementById('omd-continue').getAttribute('aria-disabled') === 'true'
+  && r.d.getElementById('omd-continue').classList.contains('is-disabled')
+  && r.d.getElementById('omd-continue').classList.contains('button'));
 const clic = new r.w.MouseEvent('click', { cancelable: true });
 r.d.getElementById('omd-continue').dispatchEvent(clic);
 verifier('libre : clic sans choix bloqué', clic.defaultPrevented === true);
@@ -128,7 +147,17 @@ select = r.d.getElementById('omd-other');
 select.value = 'derm_venero';
 select.dispatchEvent(new r.w.Event('change'));
 verifier('libre : un choix active le bouton',
-  !r.d.getElementById('omd-continue').hasAttribute('aria-disabled') && lien(r).endsWith('specialty=derm_venero'));
+  !r.d.getElementById('omd-continue').hasAttribute('aria-disabled')
+  && !r.d.getElementById('omd-continue').classList.contains('is-disabled')
+  && r.d.getElementById('omd-continue').classList.contains('button')
+  && lien(r).endsWith('specialty=derm_venero'));
+select.value = '';
+select.dispatchEvent(new r.w.Event('change'));
+verifier('libre : revenir à vide désactive de nouveau le bouton',
+  r.d.getElementById('omd-continue').classList.contains('is-disabled')
+  && r.d.getElementById('omd-continue').getAttribute('aria-disabled') === 'true');
+select.value = 'derm_venero';
+select.dispatchEvent(new r.w.Event('change'));
 verifier('libre : 31 spécialités proposées', r.d.querySelectorAll('#omd-other option').length === 32,
   r.d.querySelectorAll('#omd-other option').length);
 verifier('libre : douleur et soins palliatifs proposés', !!r.d.querySelector('#omd-other option[value=doul_soins_pal]'));
