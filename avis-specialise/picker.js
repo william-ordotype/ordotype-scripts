@@ -13,6 +13,13 @@
  * à partir de l'URL. Les codes sont normalisés en NFC, un « é » décomposé venant de macOS étant
  * refusé par Omnidoc.
  *
+ * Les blocs de la page sont des éléments Webflow natifs (dossier de classes « omnidoc_ ») ; le script
+ * les trouve par leur id. Les classes qu'il pose lui-même (omnidoc_option, omnidoc_option-name,
+ * omnidoc_option-hint, omnidoc_radio, omnidoc_change, la combinaison is-checked et button is-disabled)
+ * sont stylées dans le Designer et protégées dans la réserve du /style-guide : les renommer casse la page.
+ * Une classe Webflow ne peut pas viser [hidden] ni [aria-disabled] : un bloc masqué reçoit donc aussi
+ * display:none en ligne, et le bouton inactif la combinaison is-disabled.
+ *
  * Usage dans Webflow (Before </body>), après error-reporter.js :
  * <script defer src="https://cdn.jsdelivr.net/gh/william-ordotype/ordotype-scripts@main/avis-specialise/picker.js"></script>
  */
@@ -42,6 +49,11 @@
   LISTE.forEach(function (p) { p[0] = p[0].normalize('NFC'); LIBELLE[p[0]] = p[1]; });
 
   function byId(id) { return document.getElementById(id); }
+  // display:none en plus de hidden : la classe Webflow du bloc (display:flex) l'emporterait sur [hidden].
+  function masquer(el, oui) {
+    el.hidden = oui;
+    el.style.display = oui ? 'none' : '';
+  }
   function track(payload) {
     if (window.OrdoErrorReporter && window.OrdoErrorReporter.track) window.OrdoErrorReporter.track(payload);
   }
@@ -85,7 +97,8 @@
       cont.setAttribute('href', '#');
       cont.setAttribute('aria-disabled', 'true');
     }
-    Array.prototype.forEach.call(opts.querySelectorAll('.omd-option'), function (label) {
+    cont.classList.toggle('is-disabled', !picked);
+    Array.prototype.forEach.call(opts.querySelectorAll('.omnidoc_option'), function (label) {
       var input = label.querySelector('input');
       label.classList.toggle('is-checked', !input || input.checked);
     });
@@ -94,9 +107,10 @@
 
   function addRadio(code) {
     var label = document.createElement('label');
-    label.className = 'omd-option';
+    label.className = 'omnidoc_option';
     var input = document.createElement('input');
     input.type = 'radio';
+    input.className = 'omnidoc_radio';
     input.name = 'omd-specialite';
     input.value = code;
     input.checked = code === picked;
@@ -106,10 +120,10 @@
       refresh();
     });
     var name = document.createElement('span');
-    name.className = 'omd-option-name';
+    name.className = 'omnidoc_option-name';
     name.textContent = LIBELLE[code];
     var hint = document.createElement('span');
-    hint.className = 'omd-option-hint';
+    hint.className = 'omnidoc_option-hint';
     hint.textContent = 'Spécialité de la fiche';
     label.appendChild(input);
     label.appendChild(name);
@@ -129,17 +143,17 @@
     wanted.forEach(addRadio);
   } else if (mode === 'direct') {
     var chip = document.createElement('div');
-    chip.className = 'omd-option';
+    chip.className = 'omnidoc_option';
     chipName = document.createElement('span');
-    chipName.className = 'omd-option-name';
+    chipName.className = 'omnidoc_option-name';
     var change = document.createElement('button');
     change.type = 'button';
-    change.className = 'omd-change';
+    change.className = 'omnidoc_change';
     change.textContent = 'Changer de spécialité';
     change.setAttribute('aria-controls', 'omd-other-wrap');
     change.setAttribute('aria-expanded', 'false');
     change.addEventListener('click', function () {
-      otherWrap.hidden = !otherWrap.hidden;
+      masquer(otherWrap, !otherWrap.hidden);
       change.setAttribute('aria-expanded', otherWrap.hidden ? 'false' : 'true');
       if (!otherWrap.hidden) other.focus();
     });
@@ -147,10 +161,10 @@
     chip.appendChild(change);
     opts.appendChild(chip);
     otherLabel.textContent = 'Autre spécialité';
-    otherWrap.hidden = true;
+    masquer(otherWrap, true);
     other.value = picked;
   } else {
-    opts.hidden = true;
+    masquer(opts, true);
     otherLabel.textContent = 'Choisir une spécialité';
   }
 
