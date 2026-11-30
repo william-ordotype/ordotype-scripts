@@ -317,7 +317,7 @@ select {
 }
 
 th {
-    font-weight: bold;
+    font-weight: 600;
     text-align: center;
     border: 1px solid var(--base-200);
     font-size: 110%;
@@ -328,7 +328,7 @@ tr th:only-child,
 tr th:not(:only-of-type) {
     background-color: var(--primary-100);
     color: var(--base-900);
-    font-weight: bold;
+    font-weight: 600;
     text-align: center;
     margin: .25em;
     padding-bottom: 1em;
@@ -336,27 +336,27 @@ tr th:not(:only-of-type) {
 }
 
 table caption {
-    font-weight: bold;
+    font-weight: 600;
     padding-bottom: .75em;
 }
 
 caption.rc-html {
     font-size: 24px;
-    font-weight: bold;
+    font-weight: 600;
     padding-bottom: .5em;
     margin: .25em;
 }
 
 /* Uniform table text size — tables match body text at every breakpoint.
  *
- * Webflow globals (`ul, li { font-size: 14.4px }`, `th { font-size: 110% }`)
+ * Webflow globals (`ul, li { font-size: 14px }` from 1440px, `th { font-size: 110% }`)
  * plus inline <span>/<abbr>/<strong> leave table cells at a mix of
  * 10.8/12/13/14/14.4px, so list columns render larger than plain/strong columns
  * (the left vs right column mismatch in e.g. Tableau 4). The decode script also
  * injects bare, class-less <table>/<caption>/<th>/<td> that pick up those rules.
  *
  * Force every element inside an .rc-html table to `inherit`, so it collapses to
- * the cell's inherited size — i.e. .rc-html's own responsive value (14.4px on
+ * the cell's inherited size — i.e. .rc-html's own responsive value (14px on
  * desktop, 12px on tablet/mobile). Tables therefore stay uniform within
  * themselves AND track the surrounding body text at every width, with no
  * hard-coded size to keep in sync. !important is required to beat the Webflow
@@ -704,7 +704,7 @@ ul {
     .sources_grid .sources_item > .flex_horizontal,
     .sources-internal-grid .collection-item-11 .auteur-ref-html .tooltip,
     .sources_grid .sources_item .sources_author-html .tooltip {
-        font-size: 14.4px;
+        font-size: 14px;
     }
 }
 
