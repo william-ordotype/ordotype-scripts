@@ -834,7 +834,7 @@ node test/formulaire-auteur.js
 | `html-cleaner.js` | Cleans zero-width characters, removes empty paragraphs |
 | `tracking.js` | DataLayer tracking for custom recommendations |
 | `print-handler.js` | Print with banner (French + Arabic support) |
-| `copy-handler.js` | Copy as rich text with QR code table conversion |
+| `copy-handler.js` | Copy as rich text with QR code table conversion. The `text/plain` part keeps the layout (one paragraph per line, a blank line between paragraphs, `- ` before list items) from `innerText` on an off-screen copy, for fields that only accept text; the HTML part is unchanged. Test: `node test/conseils-copie-texte-brut.js` |
 | `styles.css` | Non-critical CSS (tables, print styles, Arabic RTL, responsive) |
 
 ### Usage in Webflow
