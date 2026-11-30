@@ -11,6 +11,7 @@
   function checkoutFailureReason(err) {
     if (err && err.name === 'MemberstackMissing') return 'memberstack_missing';
     if (err && err.name === 'MemberTokenMissing') return 'no_token';
+    if (err && err.name === 'SessionTimeout') return 'timeout';
     var msg = (err && err.message) || '';
     var status = /Session API error:?\s*\(?(\d{3})/.exec(msg);
     if (status) return 'api_' + status[1];
@@ -82,6 +83,13 @@
   }
 
   var MS_MAX_ATTEMPTS = 50; // 50 x 200 ms = 10 s
+  // Un clic gardé n'attend jamais plus de 10 s : au-delà, le bouton affiche
+  // « Réessayer ». Le 23/11/2026, un membre est resté 54 s sur « Patientez… »,
+  // la requête n'ayant aucune durée maximale.
+  var HOLD_MAX_MS = 10000;
+  // Un essai de requête sans réponse en 10 s est coupé : une connexion figée
+  // devient un nouvel essai au lieu de bloquer la suite.
+  var ATTEMPT_MAX_MS = 10000;
 
   function namedError(name, message) {
     var err = new Error(message);
@@ -232,10 +240,35 @@
     var paymentMethods = ['sepa_debit'];
     var pageCurrency = (window.OrdoPageCurrency || 'eur').toLowerCase();
 
-    // Retry fetch on network errors (TypeError) — transient mobile failures
+    // Un essai : la réponse, ou une erreur SessionTimeout après ATTEMPT_MAX_MS.
+    // La course ne dépend pas de l'abandon de la requête (le navigateur peut
+    // l'ignorer) : l'abandon ne fait que libérer la connexion.
+    var fetchAttempts = 0;
+    function fetchOnce(url, options) {
+      fetchAttempts += 1;
+      var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+      var timer;
+      var cut = new Promise(function(resolve, reject) {
+        timer = setTimeout(function() {
+          try { if (ctrl) ctrl.abort(); } catch (ignored) {}
+          reject(namedError('SessionTimeout', 'No session response after ' + ATTEMPT_MAX_MS + ' ms'));
+        }, ATTEMPT_MAX_MS);
+      });
+      var sent = fetch(url, ctrl ? Object.assign({}, options, { signal: ctrl.signal }) : options);
+      return Promise.race([sent, cut]).then(function(resp) {
+        clearTimeout(timer);
+        return resp;
+      }, function(err) {
+        clearTimeout(timer);
+        throw err;
+      });
+    }
+
+    // Retry fetch on network errors (TypeError) and cut attempts: transient
+    // mobile failures
     function fetchWithRetry(url, options, retries, delay) {
-      return fetch(url, options).catch(function(err) {
-        if (retries > 0 && err instanceof TypeError) {
+      return fetchOnce(url, options).catch(function(err) {
+        if (retries > 0 && (err instanceof TypeError || (err && err.name === 'SessionTimeout'))) {
           console.log('[StripeCheckout] Network error, retrying... (' + retries + ' left)');
           return new Promise(function(resolve) {
             setTimeout(resolve, delay || 1000);
@@ -253,14 +286,17 @@
     // désormais gardé : « Patientez… » tout de suite, puis Stripe dès que la
     // session est prête, ou le bouton Memberstack si sa création échoue.
     var WAIT_LABEL = 'Patientez…';
+    var RETRY_LABEL = 'Réessayer';
     var OFFERS = {
       praticien: { btn: btn1, fallback: noStripe1, priceId: priceId1, couponId: couponId1, stash: 'praticien-sepa' },
       rempla: { btn: btn2, fallback: noStripe2, priceId: priceId2, couponId: couponId2, stash: 'rempla-sepa' }
     };
     var sessions = null;      // { praticien: { id, url }, rempla: { id, url } }
     var isRedirecting = false;
-    var heldClick = null;     // { option, at } : clic arrivé avant les sessions
+    var heldClick = null;     // { option, at, timer } : clic arrivé avant les sessions
     var savedLabels = {};
+    var timedOut = false;     // un clic gardé a atteint HOLD_MAX_MS : « Réessayer » affiché
+    var handedOver = false;   // le membre est passé par le bouton Memberstack : la requête ne décide plus rien
 
     function now() {
       return (window.performance && typeof performance.now === 'function') ? performance.now() : Date.now();
@@ -279,6 +315,7 @@
     function takeHeldClick() {
       var held = heldClick;
       heldClick = null;
+      if (held) clearTimeout(held.timer);
       return held;
     }
     // Sans cet événement, un clic arrivé trop tôt ne laisse aucune trace : il
@@ -371,6 +408,62 @@
       }
     }
 
+    // Durée de la demande de sessions vue par le membre (essais compris), une
+    // fois par affichage : la seule mesure du temps de create-checkout-session.
+    // Poussée après la mise à jour des boutons (un tag GTM ne doit rien retarder).
+    var sessionStartedAt = null;
+    function trackSessionTiming(outcome, reason) {
+      if (sessionStartedAt === null) return;
+      try {
+        var payload = {
+          event: 'checkout_session_timing',
+          checkout_source: 'pricing',
+          outcome: outcome,
+          session_ms: Math.round(now() - sessionStartedAt),
+          attempts: fetchAttempts
+        };
+        if (reason) payload.failure_reason = reason;
+        sessionStartedAt = null;
+        track(payload);
+      } catch (err) {
+        reportSideEffect(err);
+      }
+    }
+
+    // Boutons Memberstack à la place des boutons Stripe (même prix, même
+    // coupon). `held` : l'offre dont le clic suit le membre sur son repli.
+    function showFallback(held) {
+      detachClicks();
+      restoreLabels();
+      timedOut = false;
+      if (btn1) btn1.style.display = 'none';
+      if (btn2) btn2.style.display = 'none';
+      if (noStripe1) noStripe1.style.display = 'flex';
+      if (noStripe2) noStripe2.style.display = 'flex';
+      if (held && OFFERS[held.option].fallback) OFFERS[held.option].fallback.click();
+    }
+
+    // 10 s sans sessions après un clic : le clic est rendu, le bouton affiche
+    // « Réessayer ». La requête continue : si elle aboutit, le bouton reprend
+    // son libellé et part vers Stripe ; si elle échoue, les boutons Memberstack
+    // prennent la place comme pour tout échec.
+    function onHoldTimeout() {
+      if (!heldClick) return;
+      // Requête pas encore partie : Memberstack est encore attendu, et sa propre
+      // limite (10 s depuis l'affichage) tombe juste après avec « Recharger la
+      // page ». Sans ce sursis, « Réessayer » clignoterait une fraction de seconde.
+      if (fetchAttempts === 0) {
+        heldClick.expired = true;
+        return;
+      }
+      var held = takeHeldClick();
+      timedOut = true;
+      labelOf(OFFERS[held.option].btn).textContent = RETRY_LABEL;
+      trackHeldClick(held, 'timeout');
+      reportSideEffect(namedError('SessionTimeout', 'Checkout sessions still pending '
+        + HOLD_MAX_MS + ' ms after the click (' + held.option + ')'));
+    }
+
     function onStripeClick(option) {
       return function(e) {
         e.preventDefault();
@@ -380,7 +473,15 @@
           goToCheckout(option);
           return;
         }
-        heldClick = { option: option, at: now() };
+        // « Réessayer » alors que la requête traîne encore : l'autre chemin,
+        // le bouton Memberstack de la même offre.
+        if (timedOut) {
+          handedOver = true;
+          showFallback({ option: option });
+          trackCheckoutFailure('timeout');
+          return;
+        }
+        heldClick = { option: option, at: now(), timer: setTimeout(onHoldTimeout, HOLD_MAX_MS) };
         showWaiting(option);
         console.log('[StripeCheckout] Click held until the checkout sessions are ready:', option);
       };
@@ -409,7 +510,8 @@
       try {
         var token = await memberToken();
         var headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token };
-        var resp = await fetchWithRetry(
+        sessionStartedAt = now();
+        var pending = fetchWithRetry(
           'https://pricing.ordotype.fr/.netlify/functions/create-checkout-session',
           {
             method: 'POST',
@@ -430,11 +532,16 @@
           },
           2, 1000
         );
+        // Jeton arrivé après les 10 s d'un clic gardé : la patience du membre est
+        // déjà épuisée, « Réessayer » tout de suite.
+        if (heldClick && heldClick.expired) onHoldTimeout();
+        var resp = await pending;
         if (resp.status === 409) {
           var refusal = {};
           try { refusal = (await resp.json()) || {}; } catch (ignored) {}
           if (CURRENT_OFFER_REASONS.indexOf(refusal.error) !== -1) {
-            showCurrentOffer(refusal.error);
+            if (!handedOver) showCurrentOffer(refusal.error);
+            trackSessionTiming('current_offer');
             return;
           }
         }
@@ -450,7 +557,8 @@
         // Check for currency mismatch redirect
         if (data && data.reason === 'currency_mismatch' && data.redirectUrl) {
           console.log('[StripeCheckout] Currency mismatch - redirecting to:', data.redirectUrl);
-          window.location.href = data.redirectUrl;
+          trackSessionTiming('currency_mismatch');
+          if (!handedOver) window.location.href = data.redirectUrl;
           return;
         }
 
@@ -464,6 +572,12 @@
         console.error('[StripeCheckout] Fetch error:', err);
         if (window.OrdoErrorReporter) OrdoErrorReporter.report('StripeCheckout (pricing)', err);
         var reason = checkoutFailureReason(err);
+        // Le membre est déjà parti par le bouton Memberstack (« Réessayer ») :
+        // l'échec arrive trop tard pour changer la page, il n'est que mesuré.
+        if (handedOver) {
+          trackSessionTiming('failed', reason);
+          return;
+        }
         if (reason === 'memberstack_missing') {
           var stuck = showReload();
           trackCheckoutFailure(reason);
@@ -472,21 +586,22 @@
         }
         // Restore the Memberstack fallback first: the user must never wait on a
         // tag callback, and dataLayer.push runs GTM's callbacks synchronously.
-        detachClicks();
-        restoreLabels();
-        var held = takeHeldClick();
-        if (btn1) btn1.style.display = 'none';
-        if (btn2) btn2.style.display = 'none';
-        if (noStripe1) noStripe1.style.display = 'flex';
-        if (noStripe2) noStripe2.style.display = 'flex';
         // Le clic gardé suit le membre sur le bouton Memberstack de la même offre.
-        if (held && OFFERS[held.option].fallback) OFFERS[held.option].fallback.click();
+        var held = takeHeldClick();
+        showFallback(held);
         trackCheckoutFailure(reason);
         if (held) trackHeldClick(held, 'fallback');
+        trackSessionTiming('failed', reason);
         return;
       }
 
       console.log('[StripeCheckout] Sessions ready');
+      // Arrivées après « Réessayer » : le bouton reprend son libellé.
+      if (timedOut && !handedOver) {
+        timedOut = false;
+        restoreLabels();
+      }
+      trackSessionTiming('ready');
       var held = takeHeldClick();
       if (held) {
         trackHeldClick(held, 'redirect');
