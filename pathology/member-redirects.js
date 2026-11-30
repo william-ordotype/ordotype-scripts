@@ -128,18 +128,10 @@
             plan.status !== 'CANCELED'
         );
 
-    function showDocteurJuniorBanner() {
-        if (!ms.isDocteurJuniorBannerPeriod() || !ms.isDocteurJuniorAudience(ACCOUNT_PLAN_IDS) || ms.isDocteurJuniorBannerClosed()) return;
-        ms.watchDocteurJuniorBannerClose();
-        if ($) $('#banner-to-hide-docteur-junior').css({ 'display': 'flex' });
-    }
-
     if (inGracePeriod) {
         console.log(PREFIX, 'Within grace period: no redirect, no billing banner');
         if (isFinInternatBanner) {
             if ($) $('#banner-to-hide-fin-internat').css({ 'display': 'flex' });
-        } else {
-            showDocteurJuniorBanner();
         }
         return;
     }
@@ -236,9 +228,6 @@
         (!storedDateEssaiGratuitRempla || (Date.now() - new Date(storedDateEssaiGratuitRempla)) > BANNER_DISMISS_DURATION)
     ) {
         if ($) $('#essai-gratuit-banner-rempla').css({ 'display': 'flex' });
-    }
-    else {
-        showDocteurJuniorBanner();
     }
 
     console.log(PREFIX, 'Member redirects initialized');

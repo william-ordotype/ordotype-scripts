@@ -123,13 +123,13 @@ for (const page of Object.keys(PAGES)) {
             [voit({ semestre: '6 (FST)', plans: [ASSO, SPECIAL_500] }), false, 'offre spéciale'],
         ]],
         [`[${page}] statut Medecin : pas de bandeau`, () => [[voit({ semestre: '8', statut: 'Medecin' }), false, 'Medecin']]],
-        [`[${page}] « 6 (Dernier semestre) » MG : ce seul bandeau, pas Docteur Junior`, () => {
+        [`[${page}] « 6 (Dernier semestre) » MG : ce seul bandeau`, () => {
             const vus = bandeaux(page, membre({ semestre: '6 (Dernier semestre)' }));
             return [[vus.join(','), BANDEAU, '6 (Dernier semestre)']];
         }],
-        [`[${page}] « 6 » MG : Docteur Junior, pas ce bandeau`, () => {
+        [`[${page}] « 6 » MG : pas ce bandeau`, () => {
             const vus = bandeaux(page, membre({ semestre: '6' }));
-            return [[vus.join(','), '#banner-to-hide-docteur-junior', '6']];
+            return [[vus.includes(BANDEAU), false, '6']];
         }],
         [`[${page}] matrice semestre × spécialité × statut`, () => {
             // [semestre, médecine générale, psychiatrie] pour un statut Interne ; Medecin : jamais.

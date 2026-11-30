@@ -27,7 +27,7 @@ const PAGES = {
 };
 
 const JOUR = 24 * 60 * 60 * 1000;
-// Hors des campagnes datées (fin d'internat, Docteur Junior).
+// Hors de la campagne datée de fin d'internat.
 const MAINTENANT = new Date('2026-12-01T12:00:00+01:00').getTime();
 const ESSAI_GRATUIT = 'pln_essai-gratuit-5e4s0o0r';
 const SPECIAL_500 = 'pln_compte-praticien-offre-speciale-500-premiers--893z0o60';

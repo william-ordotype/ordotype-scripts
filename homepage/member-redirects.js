@@ -344,10 +344,6 @@
             ) {
                 $('#banner-to-hide-fin-internat').css({ display: 'flex' });
             }
-            else if (ms.isDocteurJuniorBannerPeriod() && ms.isDocteurJuniorAudience(ACCOUNT_PLAN_IDS) && !ms.isDocteurJuniorBannerClosed()) {
-                ms.watchDocteurJuniorBannerClose();
-                $('#banner-to-hide-docteur-junior').css({ display: 'flex' });
-            }
             else if (
                 isInterne && noRPPS && date_since_signup !== null && date_since_signup > SIGNUP_DAYS && parseInt(semestreValue, 10) >= 2
             ) {
