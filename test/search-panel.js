@@ -330,7 +330,7 @@ async function main() {
             !!(field.compareDocumentPosition(back) & win.Node.DOCUMENT_POSITION_PRECEDING), back && back.outerHTML);
         check('flèche nommée pour les lecteurs d’écran', back && back.getAttribute('aria-label') === 'Fermer la recherche' && back.querySelector('img').getAttribute('alt') === '',
             back && back.outerHTML);
-        check('pas de loupe à droite', !doc.querySelector('.search-panel_component .seaparator-nav, .search-panel_component .is-search'), 'loupe de droite présente');
+        check('pas de loupe à droite', !doc.querySelector('.search-panel_component .seaparator-nav, .search-panel_component .search-nav_separator, .search-panel_component .is-search'), 'loupe de droite présente');
         check('loupe dans le champ', !!doc.querySelector('.search-panel_field > img.search-panel_icon'), 'loupe absente');
         check('aperçu de l’invite retiré à l’ouverture', !doc.querySelector('.search-panel_component .is-preview'), 'aperçu resté');
         check('panneau posé en fin de page (au-dessus de l’entête)', doc.querySelector('.search-panel_component').parentNode === doc.body, 'resté dans l’entête');

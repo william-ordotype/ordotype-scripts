@@ -3,7 +3,7 @@
    « Mobile portrait » des combos de la page : search-block-results,
    search-back-button-components, smaller-search, search-form margin-xxlarge,
    width-auto-mobile, search-bar-main-componnents, et les combos is-results de
-   search-icon, search-nav, seaparator-nav, du bouton « Rechercher » et de
+   search-icon, search-nav, search-nav_separator (ancien nom seaparator-nav), du bouton « Rechercher » et de
    l'embed de la croix), pour que le canvas montre le vrai rendu.
    Restent ici les trois règles que le Designer ne sait pas exprimer :
    - la marge de page (.padding-global) est reprise par l'en-tête lui-même :
