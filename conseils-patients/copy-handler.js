@@ -132,6 +132,32 @@
       }
     }
 
+    // Plain-text version of the copied block, for fields that only accept text.
+    // textContent ignores layout and glues paragraphs together ("…bactérie.Afin…");
+    // innerText gives one line per block and a blank line between paragraphs,
+    // but only for a rendered node, so a copy is laid out off-screen.
+    // It works on its own copy: the "- " list markers must not reach the HTML.
+    function plainTextOf(clone) {
+      var copy = clone.cloneNode(true);
+      copy.querySelectorAll('li').forEach(function(li) {
+        li.insertBefore(document.createTextNode('- '), li.firstChild);
+      });
+      copy.setAttribute('aria-hidden', 'true');
+      copy.style.position = 'fixed';
+      copy.style.left = '-9999px';
+      copy.style.top = '0';
+      copy.style.opacity = '0';
+      copy.style.pointerEvents = 'none';
+      document.body.appendChild(copy);
+      var text = '';
+      try {
+        text = copy.innerText || copy.textContent || '';
+      } finally {
+        document.body.removeChild(copy);
+      }
+      return text.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    }
+
     function copyAsRichText(element, useDecoded) {
       useDecoded = useDecoded || false;
 
@@ -157,7 +183,7 @@
       if (useDecoded) {
         htmlContent = decodeHTMLEntities(htmlContent);
       }
-      var textContent = clone.textContent.trim();
+      var textContent = plainTextOf(clone);
 
       if (navigator.clipboard && window.ClipboardItem) {
         var blobHTML = new Blob([htmlContent], { type: 'text/html' });
