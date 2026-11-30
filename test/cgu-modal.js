@@ -123,6 +123,9 @@ async function page({
         // 3 s après l'ouverture : 1 s avant la vue, puis 2 s (et chaque nouvelle mesure, 2 s plus tard).
         controlerAccessibilite: () => lancer(2000),
         mesuresPrevues: () => minuteries.filter((m) => m.ms === 2000).length,
+        // Nouvelle mesure 8 s plus tard quand le message Memberstack est sur le bouton.
+        remesurerApresMessage: () => lancer(8000),
+        mesuresApresMessage: () => minuteries.filter((m) => m.ms === 8000).length,
         uneSeconde: () => { horloge.t += 1000; lancer(1000); },
         mettreAuPremierPlan: () => { onglet.visible = true; w.document.dispatchEvent(new w.Event('visibilitychange')); },
     };
@@ -512,6 +515,96 @@ async function cas(avecReporter) {
     const message = p.w.document.querySelector('.crisp-client textarea');
     message.focus();
     verifier('message dans la bulle de chat : focus gardé' + suffixe, p.w.document.activeElement === message);
+
+    // 22. 🔴 Message Memberstack (« Votre session a expiré », session morte déconnectée) posé en bas
+    // de l'écran au-dessus de tout, masqué seul 7 s plus tard (memberstack.js v2, _showMessage).
+    // Balisage réel du message d'erreur ; il recouvre le bouton au contrôle de 3 s (Sentry 1MP, 27/11).
+    const MESSAGE_MS = '<div data-ms-message="error"><div data-ms-message class="ms-error-message">'
+        + '<div id="ms-status-icon"><svg><path></path></svg></div>'
+        + '<div id="ms-message" data-ms-message-text>Votre session a expiré. Veuillez vous reconnecter.</div>'
+        + '<div id="ms-status-close" data-ms-message-close><svg><path></path></svg></div></div></div>';
+    const surMessage = (p, sel) => p.w.document.querySelector(sel);
+    p = await P({ corps: fenetre() + MESSAGE_MS });
+    p.zoneVisible(727);
+    p.poserBouton(() => surMessage(p, '#ms-message'));
+    p.controlerAccessibilite();
+    verifier('message Memberstack sur le bouton : pas de signalement' + suffixe, p.signalements.length === 0);
+    verifier('message Memberstack : nouvelle mesure prévue 8 s plus tard' + suffixe, p.mesuresApresMessage() === 1);
+    p.poserBouton(() => p.w.document.querySelector('#cgu-accepted div'));
+    p.remesurerApresMessage();
+    verifier('message parti, bouton atteignable : toujours rien' + suffixe, p.signalements.length === 0);
+    verifier('message parti : plus de nouvelle mesure' + suffixe, p.mesuresApresMessage() === 1);
+
+    // 22b. Bouton touché sur l'icône, la croix ou le bord du message : même chose.
+    for (const sel of ['#ms-status-icon path', '#ms-status-close path', '.ms-error-message']) {
+        p = await P({ corps: fenetre() + MESSAGE_MS });
+        p.poserBouton(() => surMessage(p, sel));
+        p.controlerAccessibilite();
+        verifier(`message Memberstack touché sur ${sel} : pas de signalement, nouvelle mesure` + suffixe,
+            p.signalements.length === 0 && p.mesuresApresMessage() === 1);
+    }
+
+    // 22c. 🔴 Témoin : message parti, bouton VRAIMENT recouvert (bulle de chat) : « recouvert » à la
+    // mesure suivante.
+    p = await P({ corps: fenetre() + MESSAGE_MS });
+    p.poserBouton(() => surMessage(p, '#ms-message'));
+    p.controlerAccessibilite();
+    p.poserBouton(() => p.w.document.querySelector('#crisp'));
+    p.remesurerApresMessage();
+    verifier('témoin : message parti, bouton recouvert par la bulle : signalé « recouvert »' + suffixe, !r
+        || (p.signalements.length === 1 && /recouvert par div#crisp/.test(p.signalements[0][1])));
+
+    // 22d. 🔴 Témoin négatif : tout autre élément sur le bouton est signalé TOUT DE SUITE, sans attendre,
+    // même un message de la page qui n'est pas celui de Memberstack.
+    for (const [nom, html, sel] of [
+        ['bulle de chat', '', '#crisp'],
+        ['message du site (pas Memberstack)', '<div id="message" class="toast ms-like">Erreur</div>', '#message'],
+    ]) {
+        p = await P({ corps: fenetre() + MESSAGE_MS + html });
+        p.poserBouton(() => surMessage(p, sel));
+        p.controlerAccessibilite();
+        verifier(`témoin négatif (${nom}) : « recouvert » tout de suite, sans nouvelle mesure` + suffixe,
+            p.mesuresApresMessage() === 0 && (!r || (p.signalements.length === 1 && recouvert(p.signalements[0]))));
+    }
+
+    // 22e. Message sur le centre seulement, bulle sur les côtés : on attend le départ du message.
+    p = await P({ corps: fenetre() + MESSAGE_MS });
+    p.poserBouton((x) => (x > 0.3 && x < 0.7 ? surMessage(p, '#ms-message') : surMessage(p, '#crisp')));
+    p.controlerAccessibilite();
+    verifier('message au centre, bulle sur les côtés : pas encore de signalement' + suffixe,
+        p.signalements.length === 0 && p.mesuresApresMessage() === 1);
+
+    // 22f. Message qui reste (réaffiché sans fin) : 5 nouvelles mesures au plus, puis UN signalement
+    // à part « ms_message », sans le mot « recouvert » (pas de ping « Visiteurs bloqués »).
+    p = await P({ corps: fenetre() + MESSAGE_MS });
+    p.poserBouton(() => surMessage(p, '#ms-message'));
+    p.controlerAccessibilite();
+    for (let i = 0; i < 10; i++) { p.horloge.t += 8000; p.remesurerApresMessage(); }
+    verifier('message qui reste : 5 nouvelles mesures au plus' + suffixe, p.mesuresApresMessage() === 5);
+    verifier('message qui reste : signalé une fois, motif ms_message, sans « recouvert »' + suffixe, !r
+        || (p.signalements.length === 1 && /ms_message/.test(p.signalements[0][1])
+            && !recouvert(p.signalements[0]) && /41 s après ouverture/.test(p.signalements[0][1])));
+
+    // 22g. Clavier puis message : les nouvelles mesures se partagent le même plafond (5).
+    p = await P({ corps: fenetre() + MESSAGE_MS });
+    p.poserBouton(() => surMessage(p, '#ms-message'));
+    p.zoneVisible(303, 316);
+    p.controlerAccessibilite();
+    p.controlerAccessibilite();
+    p.zoneVisible(800);
+    p.controlerAccessibilite();
+    for (let i = 0; i < 10; i++) p.remesurerApresMessage();
+    verifier('clavier puis message : 5 nouvelles mesures en tout, puis ms_message' + suffixe,
+        p.mesuresPrevues() + p.mesuresApresMessage() === 6 && (!r
+            || (p.signalements.length === 1 && /ms_message/.test(p.signalements[0][1]))));
+
+    // 22h. « J’ai compris » touché pendant l'attente : plus rien à mesurer.
+    p = await P({ corps: fenetre() + MESSAGE_MS });
+    p.poserBouton(() => surMessage(p, '#ms-message'));
+    p.controlerAccessibilite();
+    p.cliquer();
+    p.remesurerApresMessage();
+    verifier('acceptée pendant l’attente du message : aucun signalement' + suffixe, p.signalements.length === 0);
 }
 
 (async () => {

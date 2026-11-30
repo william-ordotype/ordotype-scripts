@@ -15,7 +15,9 @@
  *   not in front is reported apart, once a day per browser, unless the
  *   page has none of the site's styles (counted in GA4 only). Nothing is
  *   reported for a modal nobody saw, nor for a dead Memberstack session,
- *   nor while the keyboard or a zoom shifts the screen (measured later).
+ *   nor while the keyboard or a zoom shifts the screen (measured later),
+ *   nor while Memberstack's own message sits on the button (it goes away
+ *   by itself: measured later, reported apart as ms_message if it stays).
  */
 (function() {
   'use strict';
@@ -207,11 +209,21 @@
       return !!vv && (vv.offsetTop > 1 || vv.scale > 1.01 || vv.height < window.innerHeight * 0.8);
     }
 
+    // Memberstack's message (« Votre session a expiré », shown when a dead
+    // session is logged out) sits fixed at the bottom of the screen above
+    // everything, and hides itself 7 s later or on its cross.
+    function inMemberstackMessage(el) {
+      return !!(el && el.closest && el.closest('[data-ms-message]'));
+    }
+
     var checksLeft = 0; // measures still allowed while the screen is shifted
 
     // Blocked = modal in front and no point of the button can be clicked.
     // Off screen is fine: the modal scrolls. Partly covered is fine: the
     // rest still works. Screen shifted: measured again 2 s later, a few times.
+    // Under Memberstack's message: measured again once it is gone (8 s);
+    // still there at the last measure = reported apart (ms_message), never
+    // « recouvert », which pings as people blocked.
     function checkReachable() {
       try {
         if (!openedAt || !seen || !document.elementFromPoint) return;
@@ -229,11 +241,19 @@
         if (!r.width || r.top < 0 || r.bottom > window.innerHeight) return;
         var y = r.top + r.height / 2;
         var cover = null;
+        var underMessage = false;
         var xs = [r.left + r.width * 0.15, r.left + r.width / 2, r.left + r.width * 0.85];
         for (var i = 0; i < xs.length; i++) {
           var hit = document.elementFromPoint(xs[i], y);
           if (!hit || acceptBtn.contains(hit)) return;
           cover = hit;
+          if (inMemberstackMessage(hit)) underMessage = true;
+        }
+        if (underMessage) {
+          if (checksLeft-- > 0) setTimeout(checkReachable, 8000);
+          else report('bouton « J’ai compris » encore sous le message Memberstack au dernier contrôle (ms_message, '
+            + Math.round((Date.now() - openedAt) / 1000) + ' s après ouverture ; ' + details(corners) + ')');
+          return;
         }
         report('bouton « J’ai compris » entièrement recouvert par ' + describe(cover) + ' (' + details(corners) + ')');
       } catch (e) {
