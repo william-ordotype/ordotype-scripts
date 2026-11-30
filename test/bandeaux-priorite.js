@@ -3,7 +3,7 @@
  * Ordre des bandeaux de l'accueil et des fiches (homepage/ et pathology/member-redirects.js).
  *
  * Ce qui doit tenir :
- *   - accueil : les campagnes datées (fin d'internat, Docteur Junior) passent avant
+ *   - accueil : les campagnes datées (fin d'internat) passent avant
  *     la demande de RPPS ; une fois la campagne finie, le RPPS reprend sa place ;
  *   - accueil : l'invitation SAU n'est pas montrée à un membre qui a déjà une offre
  *     SAU vivante (praticien ou interne) ; une offre SAU résiliée ne compte pas ;
@@ -52,7 +52,7 @@ const ESSAI_GRATUIT = 'pln_essai-gratuit-5e4s0o0r';
 const BRIQUE = 'pln_brique-past-due-os1c808ai';
 
 const t = (iso) => new Date(iso).getTime();
-// Fin d'internat (17/10 → 03/11) et Docteur Junior (15/10 → 16/11) ouverts.
+// Fin d'internat (17/10 → 03/11) ouvert.
 const MIDI = t('2026-10-20T12:00:00+02:00');
 const NUIT = t('2026-10-20T02:00:00+02:00');
 const APRES_FIN_INTERNAT = t('2026-11-05T12:00:00+01:00');
@@ -214,10 +214,10 @@ const CAS = [
         const paye = page('accueil', membre({ statut: 'Medecin', semestre: '', phone: '', plans: [SPECIAL_500, MODULE_RHUMATO] }));
         return [[impaye.redirections.length, 0, 'redirections'], [impaye.vus.length, 0, 'aucun bandeau par script'], [paye.vus.includes(B('phone-missing')), true, 'témoin téléphone']];
     }],
-    ['[fiche] module impayé seul : ni redirection ni Docteur Junior ; témoin module payé : Docteur Junior', () => {
-        const impaye = page('fiche', membre({ semestre: '6', plans: [ASSO, { planId: MODULE_RHUMATO, status: 'REQUIRES_PAYMENT' }] }));
-        const paye = page('fiche', membre({ semestre: '6', plans: [ASSO, MODULE_RHUMATO] }));
-        return [[impaye.redirections.length, 0, 'redirections'], [impaye.vus.length, 0, 'aucun bandeau'], [paye.vus.includes(B('docteur-junior')), true, 'témoin Docteur Junior']];
+    ['[fiche] module impayé seul : ni redirection ni fin d\'internat ; témoin module payé : fin d\'internat', () => {
+        const impaye = page('fiche', membre({ semestre: '8', plans: [ASSO, { planId: MODULE_RHUMATO, status: 'REQUIRES_PAYMENT' }] }));
+        const paye = page('fiche', membre({ semestre: '8', plans: [ASSO, MODULE_RHUMATO] }));
+        return [[impaye.redirections.length, 0, 'redirections'], [impaye.vus.length, 0, 'aucun bandeau'], [paye.vus.includes(B('fin-internat')), true, 'témoin fin d\'internat']];
     }],
     ['[accueil] compte en REQUIRES_AUTHENTICATION : pas de redirection, aucun autre bandeau', () => {
         const { redirections, vus } = page('accueil', membre({ statut: 'Medecin', semestre: '', phone: '', plans: [{ planId: SPECIAL_500, status: 'REQUIRES_AUTHENTICATION' }] }));
@@ -240,10 +240,6 @@ const CAS = [
         const { vus } = page('accueil', membre({ rpps: '' }), { paye: UNE_HEURE });
         return [[vus.includes(B('rpps-interne')), true, 'RPPS']];
     }],
-    ['[accueil, grâce] semestre 6 : Docteur Junior', () => {
-        const { vus } = page('accueil', membre({ semestre: '6' }), { paye: UNE_HEURE });
-        return [[vus.includes(B('docteur-junior')), true, 'Docteur Junior']];
-    }],
     ['[accueil, grâce] abonnement résilié : pas de bandeau « résilié »', () => {
         const { vus } = page('accueil', membre({ statut: 'Medecin', semestre: '', plans: [{ planId: SPECIAL_500, status: 'CANCELED' }, { planId: MODULE_RHUMATO, status: 'CANCELED' }] }), { paye: UNE_HEURE });
         return [[vus.includes(B('canceled')), false, 'résilié'], [vus.includes(B('essai-expire')), false, 'essai expiré']];
@@ -259,10 +255,6 @@ const CAS = [
     ['[fiche, grâce] impayé en dernier semestre : pas de redirection, bandeau fin d\'internat', () => {
         const { vus, redirections } = page('fiche', membre({ semestre: '8', plans: [ASSO, { planId: 'pln_compte-interne-sy4j0oft', status: 'REQUIRES_PAYMENT' }] }), { paye: UNE_HEURE });
         return [[redirections.length, 0, 'redirections'], [vus.includes(B('fin-internat')), true, 'fin d\'internat']];
-    }],
-    ['[fiche, grâce] semestre 6 : Docteur Junior', () => {
-        const { vus, redirections } = page('fiche', membre({ semestre: '6' }), { paye: UNE_HEURE });
-        return [[redirections.length, 0, 'redirections'], [vus.includes(B('docteur-junior')), true, 'Docteur Junior']];
     }],
     ['[fiche, grâce] carte qui expire : pas de bandeau carte', () => {
         const { vus } = page('fiche', membre({ statut: 'Medecin', semestre: '', plans: [SPECIAL_500], cb: iso(MIDI + 10 * JOUR) }), { paye: UNE_HEURE });
