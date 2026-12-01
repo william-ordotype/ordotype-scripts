@@ -66,7 +66,8 @@ function sansDesigner(d) {
 }
 
 /**
- * search : (params) => réponse de siren-search (params = query string décodée).
+ * search : (params) => réponse de siren-search (params = corps JSON du POST ; une query string,
+ *          celle de l'ancien GET, est lue aussi, pour que le test qui l'interdit puisse la voir).
  * select : (body) => réponse de siren-select.
  */
 async function page({ member = MEMBRE, overview = true, search, select, mode = MODE, avant, billing, geste: avecGeste = false } = {}) {
@@ -85,7 +86,11 @@ async function page({ member = MEMBRE, overview = true, search, select, mode = M
   const reports = [];
   w.dataLayer = [];
   w.dataLayer.push = (p) => { pushed.push(p); return 0; };
-  w.OrdoErrorReporter = { report: (ctx, err) => reports.push({ ctx, message: err && err.message }) };
+  w.OrdoErrorReporter = {
+    report: (ctx, err) => reports.push({ ctx, message: err && err.message }),
+    // Le vrai écarte la requête morte avec sa page ; ici, chaque appel est noté à part.
+    reportNetwork: (ctx, err) => { reports.push({ ctx, message: err && err.message, network: true }); return true; }
+  };
   const m = clone(member);
   w.OrdoAccount = { member: m, ...(billing ? { billingPostal: billing } : {}) };
   w.OrdoMemberstack = { member: m, customFields: m.customFields };
@@ -96,8 +101,9 @@ async function page({ member = MEMBRE, overview = true, search, select, mode = M
   };
   w.fetch = (url, opts) => {
     if (url.indexOf(SEARCH) === 0) {
-      const params = Object.fromEntries(new URL(url).searchParams);
-      calls.push({ api: 'search', params });
+      const o = opts || {};
+      const params = Object.assign(Object.fromEntries(new URL(url).searchParams), o.body ? JSON.parse(o.body) : {});
+      calls.push({ api: 'search', params, url, method: o.method || 'GET', headers: o.headers || {} });
       return search ? search(params) : reply(200, { results: [], total: 0 });
     }
     if (url === SELECT) {
@@ -122,6 +128,8 @@ async function page({ member = MEMBRE, overview = true, search, select, mode = M
   return { w, d, root, calls, pushed, reports, erreurs, member: m };
 }
 
+// Panne réseau : fetch rejette sans réponse HTTP (page quittée en vol, connexion coupée).
+const panneReseau = () => Promise.reject(new TypeError('Failed to fetch'));
 const byText = (scope, sel, re) => [...scope.querySelectorAll(sel)].find((b) => re.test(b.textContent));
 // Premier geste du membre (focus du champ nom). Du 12/11 au 19/11/2026 lui seul lançait la recherche
 // par nom ; depuis le 19/11 elle repart au chargement, et le geste ne la double pas.
@@ -166,6 +174,75 @@ async function test(name, fn) {
       assert.ok(byText(items[0], 'button', /C'est moi/));
       assert.ok(/12 résultats, seuls les 2 premiers/.test(root.textContent));
       assert.ok(byText(root, 'button', /Je ne trouve pas mon entreprise/));
+    });
+
+    await test('aucun nom dans une URL : chaque recherche part en POST text/plain, paramètres dans le corps', async () => {
+      const r = await page({ geste: true, search: nameSearch([CABINET, AUTRE], 12) });
+      const num = r.root.querySelectorAll('input')[2];
+      num.value = SIREN;
+      num.dispatchEvent(new r.w.Event('input'));
+      byText(r.root, 'button', /^Vérifier$/).click();
+      await settle();
+      const recherches = r.calls.filter((c) => c.api === 'search');
+      assert.deepStrictEqual(recherches.map((c) => c.params.mode), ['suggest', 'name', 'number'], 'suggestion, nom et numéro');
+      for (const c of recherches) {
+        assert.strictEqual(c.url, SEARCH, `${c.params.mode} : URL sans query string`);
+        assert.strictEqual(c.method, 'POST', `${c.params.mode} : POST`);
+        // text/plain : requête « simple », sans préflight CORS (un appel serveur de moins).
+        assert.ok(/^text\/plain\b/.test(c.headers['Content-Type']), `${c.params.mode} : text/plain`);
+      }
+      assert.deepStrictEqual([recherches[0].params.prenom, recherches[0].params.nom, recherches[0].params.dep], ['Claire', 'Martin', '75'], 'suggestion : prénom, nom, département dans le corps');
+      assert.strictEqual(recherches[1].params.q, 'Claire Martin', 'recherche par nom : q dans le corps');
+      assert.strictEqual(recherches[2].params.n, SIREN);
+      assert.ok(recherches.every((c) => Object.keys(c.params).every((k) => typeof c.params[k] === 'string' && c.params[k] !== '')), 'valeurs texte, aucune vide');
+    });
+
+    await test('recherche automatique en panne réseau : rien n’est signalé, le membre garde le message', async () => {
+      const r = await page({ search: panneReseau });
+      assert.deepStrictEqual(r.calls.map((c) => c.params.mode), ['suggest', 'name'], 'la recherche automatique est bien partie');
+      assert.deepStrictEqual(r.reports, [], 'ni report ni reportNetwork : le membre n’a rien demandé');
+      assert.ok(/Connexion impossible/.test(r.root.textContent), 'message réseau affiché');
+    });
+
+    await test('recherche automatique : un barreau de repli en panne réseau n’est pas signalé non plus', async () => {
+      const r = await page({ search: (p) => (p.mode === 'name' && p.act === '0' ? panneReseau() : reply(200, { results: [] })) });
+      assert.ok(r.calls.some((c) => c.params.act === '0'), 'le repli « toutes activités » est parti');
+      assert.deepStrictEqual(r.reports, []);
+    });
+
+    await test('recherche demandée par le membre, panne réseau : signalée par reportNetwork', async () => {
+      let panne = false;
+      const r = await page({ search: (p) => (panne ? panneReseau() : reply(200, { results: [] })) });
+      assert.deepStrictEqual(r.reports, [], 'la recherche automatique a abouti');
+      panne = true;
+      byText(r.root, 'button', /^Rechercher$/).click();
+      await settle();
+      assert.deepStrictEqual(r.reports.map((x) => [x.ctx, !!x.network]), [['SirenFinder.search', true]], 'un seul signalement, par reportNetwork');
+    });
+
+    await test('recherche demandée, panne réseau, rapporteur sans reportNetwork : report, comme avant', async () => {
+      let panne = false;
+      const r = await page({ search: (p) => (panne ? panneReseau() : reply(200, { results: [] })) });
+      delete r.w.OrdoErrorReporter.reportNetwork;
+      panne = true;
+      byText(r.root, 'button', /^Rechercher$/).click();
+      await settle();
+      assert.deepStrictEqual(r.reports.map((x) => [x.ctx, !!x.network]), [['SirenFinder.search', false]]);
+    });
+
+    await test('recherche automatique, erreur serveur 500 : toujours signalée par report', async () => {
+      const r = await page({ search: (p) => (p.mode === 'name' ? reply(500, { error: 'upstream_error' }) : reply(200, { results: [] })) });
+      assert.deepStrictEqual(r.reports.map((x) => [x.ctx, !!x.network]), [['SirenFinder.search', false]], 'une vraie panne reste visible, même sans geste');
+    });
+
+    await test('numéro vérifié par le membre, panne réseau : reportNetwork', async () => {
+      const r = await page({ search: (p) => (p.mode === 'number' ? panneReseau() : reply(200, { results: [] })) });
+      const num = r.root.querySelectorAll('input')[2];
+      num.value = SIREN;
+      num.dispatchEvent(new r.w.Event('input'));
+      byText(r.root, 'button', /^Vérifier$/).click();
+      await settle();
+      assert.deepStrictEqual(r.reports.map((x) => [x.ctx, !!x.network]), [['SirenFinder.number', true]]);
     });
 
     await test('« C’est moi » : écriture serveur, champ SIRET, instantané, encadré « renseigné »', async () => {
