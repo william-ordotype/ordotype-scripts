@@ -311,14 +311,26 @@
   // Appels réseau
   // ---------------------------------------------------------------------------
 
+  /**
+   * Recherche SIRENE. POST, paramètres dans un corps JSON envoyé en text/plain : le prénom et le
+   * nom du membre (prenom, nom, et q qu'ils préremplissent) ne passent jamais dans une URL, donc
+   * jamais dans les fils d'Ariane ni les spans que Sentry garde du navigateur. text/plain garde
+   * une requête simple : aucun préflight CORS, donc aucun appel serveur de plus.
+   * Un échec SANS réponse HTTP (réseau, page quittée en vol) est marqué `network`.
+   */
   function apiSearch(params) {
-    var qs = [];
+    var body = {};
     for (var k in params) {
       if (Object.prototype.hasOwnProperty.call(params, k) && params[k] !== '' && params[k] != null) {
-        qs.push(encodeURIComponent(k) + '=' + encodeURIComponent(params[k]));
+        body[k] = String(params[k]);
       }
     }
-    return fetch(SEARCH_URL + '?' + qs.join('&'), { method: 'GET', credentials: 'omit' }).then(function(res) {
+    return fetch(SEARCH_URL, {
+      method: 'POST',
+      credentials: 'omit',
+      headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+      body: JSON.stringify(body)
+    }).then(function(res) {
       return res.json().catch(function() { return {}; }).then(function(body) {
         if (!res.ok) {
           var err = new Error('siren-search ' + res.status + ' ' + (body && body.error ? body.error : ''));
@@ -328,6 +340,10 @@
         }
         return body;
       });
+    }, function(e) {
+      var err = e instanceof Error ? e : new Error(String(e));
+      err.network = true;
+      throw err;
     });
   }
 
@@ -527,6 +543,25 @@
     }
     if (status === 400 || status === 404 || status === 409 || status === 429 || status === 503) return;
     if (window.OrdoErrorReporter) window.OrdoErrorReporter.report(context, err);
+  }
+
+  /**
+   * Échec d'une recherche (apiSearch). Sans réponse HTTP (`network`) : jamais signalé sur la
+   * recherche AUTOMATIQUE, que le membre n'a pas demandée et qui meurt presque toujours avec la
+   * page quittée en vol (du 19/11 au 01/12/2026, 23 des 27 signalements, tous sans statut, sans
+   * aucune saisie avant) ; sur un geste du membre, par reportNetwork, qui écarte la requête
+   * morte avec sa page. Le reste (5xx, réponse illisible, bug) suit reportIfActionable.
+   */
+  function reportSearchFailure(context, err, auto) {
+    if (err && err.network) {
+      if (auto) return;
+      var reporter = window.OrdoErrorReporter;
+      if (reporter && typeof reporter.reportNetwork === 'function') {
+        reporter.reportNetwork(context, err);
+        return;
+      }
+    }
+    reportIfActionable(context, err);
   }
 
   // --- État « Renseigné » ------------------------------------------------------
@@ -770,7 +805,7 @@
           if (i === 0) throw err; // première requête : traitée par le catch général
           // Un barreau de repli a échoué (429, 503…) : on garde l'état honnête du
           // barreau précédent (« aucun résultat »), avec le lien pour élargir à la main.
-          reportIfActionable('SirenFinder.search.fallback', err);
+          reportSearchFailure('SirenFinder.search.fallback', err, auto);
           renderResults(results, [], 0, steps[i - 1].loc, steps[i - 1].act === '0', '');
         });
       }
@@ -799,7 +834,7 @@
           }
         }
         setError(panel, messageFor(err));
-        reportIfActionable('SirenFinder.search', err);
+        reportSearchFailure('SirenFinder.search', err, auto);
       }).then(function() {
         // Ne pas réactiver le bouton depuis une chaîne périmée (double recherche).
         if (key === lastKey || lastKey === '') btn.disabled = false;
@@ -1029,7 +1064,7 @@
       }).catch(function(err) {
         clear(out);
         setError(panel, messageFor(err));
-        reportIfActionable('SirenFinder.number', err);
+        reportSearchFailure('SirenFinder.number', err, false);
       }).then(function() {
         btn.disabled = !normalizeNumber(numInput.value);
       });
