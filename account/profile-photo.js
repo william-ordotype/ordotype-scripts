@@ -294,7 +294,7 @@
     var actions = el('div', 'ordo-photo-actions');
     var change = button('compte-v2_lien ordo-photo-link', 'Ajouter une photo');
     var remove = button('compte-v2_lien ordo-photo-link ordo-photo-retirer', 'Retirer');
-    var hint = el('span', 'compte-v2_hint', 'Une photo de vous, cadrée sur le visage.');
+    var hint = el('span', 'compte-v2_hint', '(Une photo de vous, cadrée sur le visage.)');
     actions.appendChild(change);
     actions.appendChild(remove);
     actions.appendChild(hint);
