@@ -18,6 +18,9 @@
  * A 409 from the endpoint (no subscription the pause applies to) shows a message with a link to the
  * subscriptions tab of the account and keeps the form hidden (the answer would not change), reported
  * as PauseFormNotEligible with the error code. Legacy forms are unchanged.
+ * Quand tous les abonnements payants du membre sont des plans connus hors MG (internes, modules),
+ * offre-annulation/loader.js retire le bloc de la pause avant l'arrivée de ce script ; le 409 reste
+ * le filet pour les autres cas.
  *
  * Requires: window.OrdoMemberstack (memberstack-utils.js loaded first)
  *

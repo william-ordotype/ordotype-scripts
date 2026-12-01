@@ -1,0 +1,49 @@
+<!-- Carte de https://www.ordotype.fr/membership/offre-annulation, relevée le 01/12/2026 (HTML public de la page). -->
+  <div class="inscr-p_card inscr-p_offer">
+    <div class="inscr-p_head">
+      <h1 class="inscr-p_title">Avant de partir</h1>
+      <p class="inscr-p_note">Avant de confirmer la résiliation, voici deux autres possibilités.</p>
+      <p id="session-stats" class="inscr-p_note" style="display:none;">Le mois dernier, vous avez utilisé Ordotype <strong id="session-count">0</strong> fois.</p>
+    </div>
+    <div class="inscr-p_sep"></div>
+    <div class="inscr-p_actions">
+      <div class="inscr-p_kicker">Réduction de 50&nbsp;%</div>
+      <div class="inscr-p_price"><div class="inscr-p_price-num">15&nbsp;€</div><div class="text-size-regular">/mois</div></div>
+      <p class="inscr-p_note">au lieu de 30&nbsp;€, pendant 6 mois. Vous gardez l’accès à toutes les ordonnances, fiches patients et outils cliniques.</p>
+      <form id="redeem-form" action="https://webhooks.ordotype.fr/.netlify/functions/member-forms" data-ordo-action="redeem-mg" method="POST">
+          <input type="email" id="email-redeem" name="email" data-ms-member="email" style="display:none;">
+          <input type="text" id="MSuserId-redeem" name="MSuserId" data-ms-member="id" style="display:none;">
+          <input type="hidden" id="stripeCustomerId" name="stripeCustomerId" value="">
+          <button class="button" type="submit">Profiter de l'offre</button>
+        </form>
+      <div id="waiting-message-redeem" class="text-size-small text-align-center" style="display:none;">Patientez…</div>
+      <div id="success-message-redeem" class="inscr-p_ok" style="display:none;">Merci ! Vous bénéficiez de 50&nbsp;% de réduction pendant 6 mois.</div>
+      <div id="error-message-redeem" class="text-size-small text-align-center text-color-error" style="display:none;">Une erreur est survenue. Contactez <a href="mailto:contact@ordotype.fr">contact@ordotype.fr</a>.</div>
+    </div>
+    <div class="inscr-p_sep"></div>
+    <div class="inscr-p_actions">
+      <div class="text-weight-semibold text-align-center">Mettre en pause</div>
+      <p class="inscr-p_note">Pas besoin d’Ordotype en ce moment ? Mettez votre abonnement en pause pendant 6 mois. Vous ne serez pas facturé et votre compte sera réactivé automatiquement.</p>
+      <form id="pause-form" action="https://webhooks.ordotype.fr/.netlify/functions/member-forms" data-ordo-action="pause" method="POST">
+          <input type="hidden" id="stripeCustomerIdPause" name="stripeCustomerIdPause" value="">
+          <input type="hidden" id="memberIdPause" name="memberId" data-ms-member="id" value="">
+          <input type="hidden" id="stripeSubscriptionIdPause" name="stripeSubscriptionIdPause" value="">
+          <button class="button is-secondary" type="submit">Mettre en pause pendant 6 mois</button>
+        </form>
+      <div id="waiting-message-pause" class="text-size-small text-align-center" style="display:none;">Mise en pause en cours…</div>
+      <div id="success-message-pause" class="inscr-p_ok" style="display:none;">Votre abonnement a été mis en pause. Vous allez être redirigé…</div>
+      <div id="error-message-pause" class="text-size-small text-align-center text-color-error" style="display:none;">Une erreur est survenue. Contactez <a href="mailto:contact@ordotype.fr">contact@ordotype.fr</a>.</div>
+    </div>
+    <div class="inscr-p_sep"></div>
+    <div class="text-align-center">
+      <form id="cancel-form" action="https://webhooks.ordotype.fr/.netlify/functions/member-forms" data-ordo-action="cancel-mg" method="POST">
+        <input type="email" id="email-cancel" name="email" data-ms-member="email" style="display:none;">
+        <input type="text" id="MSuserId-cancel" name="MSuserId" data-ms-member="id" style="display:none;">
+        <input type="hidden" id="stripeCustomerIdCancel" name="stripeCustomerId" value="">
+        <button class="form_link" type="submit" style="background:none;border:0;padding:0;cursor:pointer;">Non merci, annuler mon abonnement</button>
+      </form>
+      <div id="waiting-message-cancel" class="text-size-small text-align-center" style="display:none;">Patientez…</div>
+      <div id="success-message-cancel" class="inscr-p_ok" style="display:none;">Votre abonnement a été résilié. Vous allez être redirigé…</div>
+      <div id="error-message-cancel" class="text-size-small text-align-center text-color-error" style="display:none;">Une erreur est survenue. Contactez <a href="mailto:contact@ordotype.fr">contact@ordotype.fr</a>.</div>
+    </div>
+  </div>

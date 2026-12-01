@@ -66,6 +66,88 @@
     }
 
     // --------------------------------------------------------------------
+    // Bloc « Mettre en pause ». Le serveur (member-forms, action `pause`) n'accepte la pause que sur un
+    // abonnement Stripe Médecine générale non résilié : un interne cliquait et recevait un 409
+    // `abonnement_absent` (Sentry ORDOTYPE-FRONTEND-1NW). Le bloc entier (titre, texte, bouton, messages)
+    // et le séparateur qui le précède sont donc retirés quand TOUS les abonnements payants du membre
+    // sont des plans connus hors MG. La décision ne dépend que du localStorage : elle est prise ici, au
+    // même moment que le masquage de l'offre ci-dessus, et pas dans pause-form.js qui n'arrive qu'après
+    // cinq autres scripts chargés l'un après l'autre (la page sauterait sous les yeux du membre).
+    // Dans le doute (plan inconnu, données absentes ou illisibles), rien n'est masqué : le 409 et son
+    // message (pause-form.js) restent le filet. Masquage voulu : pas de rapport Sentry, un log suffit.
+
+    // Plans connus hors MG. Copie de shared/memberstack-utils.js (ALLOWED_INTERN_PLAN_IDS, puis
+    // PAID_MODULE_PLAN_IDS) plus le compte interne AIMGL : ce chargeur passe avant memberstack-utils.js
+    // et ne peut pas lire window.OrdoMemberstack. test/offre-annulation-pause-masquee.js vérifie que la
+    // copie suit l'original. Ne jamais y mettre un plan MG : la pause serait cachée à un praticien.
+    const PLANS_SANS_PAUSE = [
+        // Internes
+        'pln_brique-google-internes-paris-i31as0w8p',
+        'pln_compte-interne-img-nl410oxc',
+        'pln_compte-interne-sy4j0oft',
+        'pln_interne-m-decine-g-n-rale-adh-rent--4a4t0o95',
+        'pln_compte-interne-derni-re-ann-e-9f4o0oyy',
+        'pln_sau-interne-811d0aht',
+        'pln_compte-interne-aimgl-qb4h0oj3',
+        // Modules payants
+        'pln_module-rhumatologie-kei40zul',
+        'pln_soins-palliatifs-paid-plan-6tc60az6',
+        'pln_udr-paid-plan-dt380ts4'
+    ];
+    const INTRO_AVEC_PAUSE = 'Avant de confirmer la résiliation, voici deux autres possibilités.';
+    const INTRO_SANS_PAUSE = 'Avant de confirmer la résiliation, voici une autre possibilité.';
+
+    // Les plans du membre tels que Memberstack les garde (`_ms-mem`), null si rien n'est lisible.
+    function memberPlans() {
+        try {
+            const raw = localStorage.getItem('_ms-mem');
+            const member = raw ? JSON.parse(raw) : null;
+            return member && typeof member === 'object' ? member.planConnections : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    // Vrai seulement si le membre a au moins un abonnement payant ACTIVE ou TRIALING et que tous ses
+    // abonnements payants non résiliés sont dans PLANS_SANS_PAUSE. Un abonnement impayé (PAST_DUE,
+    // REQUIRES_PAYMENT…) compte comme les autres : le serveur accepte la pause sur un abonnement MG
+    // non résilié, il ne faut pas la cacher à ce praticien.
+    function pauseNotApplicable(plans) {
+        if (!Array.isArray(plans)) return false;
+        const paid = plans.filter((c) => c && c.status !== 'CANCELED' && c.payment && c.payment.stripeSubscriptionId);
+        return paid.some((c) => c.status === 'ACTIVE' || c.status === 'TRIALING') &&
+            paid.every((c) => PLANS_SANS_PAUSE.indexOf(c.planId) !== -1);
+    }
+
+    // Le bloc `.inscr-p_actions` de la pause, s'il ne contient qu'elle ; sinon le formulaire et ses
+    // messages seuls. Le marqueur `data-ordo-pause` est lu par current-offer.js pour son texte d'intro.
+    function hidePause(form) {
+        const block = form.closest ? form.closest('.inscr-p_actions') : null;
+        if (block && !block.querySelector('#redeem-form, #cancel-form')) {
+            const sep = block.previousElementSibling;
+            if (sep && sep.classList.contains('inscr-p_sep')) sep.style.display = 'none';
+            block.style.display = 'none';
+            block.setAttribute('data-ordo-pause', 'masquee');
+        } else {
+            ['pause-form', 'waiting-message-pause', 'success-message-pause', 'error-message-pause'].forEach((id) => {
+                const el = document.getElementById(id);
+                if (el) el.style.display = 'none';
+            });
+            form.setAttribute('data-ordo-pause', 'masquee');
+        }
+        const intro = document.querySelector('.inscr-p_head .inscr-p_note:not([id])');
+        if (intro && intro.textContent.trim() === INTRO_AVEC_PAUSE) intro.textContent = INTRO_SANS_PAUSE;
+        console.log(PREFIX, 'Pause masquée : aucun abonnement Médecine générale à mettre en pause');
+    }
+
+    try {
+        const pauseForm = document.getElementById('pause-form');
+        if (pauseForm && pauseNotApplicable(memberPlans())) hidePause(pauseForm);
+    } catch (e) {
+        // la pause reste affichée, le serveur décide comme avant
+    }
+
+    // --------------------------------------------------------------------
     // Garde des formulaires. Un formulaire sans son écouteur part en envoi
     // natif du navigateur vers member-forms, qui répond par une page brute
     // {"error":"invalid_json"} (vu le 15/10/2026). Un clic arrivé avant que le

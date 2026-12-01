@@ -7,7 +7,8 @@
  *     else in the body;
  *   - a 409 `remise_en_cours` replaces the -50 % block with the current offer: kicker, price after the
  *     discount, the wording of its kind (until a date, forever, once), the link back to the account; the
- *     intro line changes, the redeem form is gone, pause and cancel are untouched;
+ *     intro line changes (without « une autre possibilité » when the loader removed the pause), the
+ *     redeem form is gone, pause and cancel are untouched;
  *   - fields missing from `remise` give the short card, never a wrong amount;
  *   - any other answer (200, 503, unreadable, network error, no answer in time), a visitor or no session keeps the
  *     -50 % offer and shows it again;
@@ -126,6 +127,15 @@ function assertCard(p, price, unit, note) {
     const p = page({ answer: remiseBody(OFFERT) });
     await wait(30);
     assertCard(p, '0 €', '/mois', 'offert jusqu’au 25 avril 2027, puis 30 € par mois. Cette offre prend fin si vous résiliez.');
+  });
+
+  await check('pause removed by the loader (data-ordo-pause): the intro no longer announces another option', async () => {
+    const html = HTML.replace('<div class="inscr-p_actions" id="pause">', '<div class="inscr-p_actions" id="pause" data-ordo-pause="masquee" style="display:none">');
+    assert.notStrictEqual(html, HTML);
+    const p = page({ answer: remiseBody(OFFERT), html });
+    await wait(30);
+    assert.strictEqual(p.block().getAttribute('data-ordo-offer'), 'current');
+    assert.strictEqual(p.text('.inscr-p_head .inscr-p_note'), 'Avant de confirmer la résiliation, voici votre offre en cours.');
   });
 
   await check('-50 % running: 15 €/mois instead of 30 €, until the date', async () => {
