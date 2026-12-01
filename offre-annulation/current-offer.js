@@ -23,6 +23,8 @@
     var ANSWER_TIMEOUT = 6000;
     var ACCOUNT_URL = '/membership/compte#abonnements';
     var INTRO = 'Avant de confirmer la résiliation, voici votre offre en cours et une autre possibilité.';
+    // Pause retirée par offre-annulation/loader.js (aucun abonnement MG) : l'« autre possibilité » n'est plus là.
+    var INTRO_SANS_PAUSE = 'Avant de confirmer la résiliation, voici votre offre en cours.';
     var ENDS = 'Cette offre prend fin si vous résiliez.';
     var UNIT = { month: 'mois', year: 'an' };
 
@@ -106,7 +108,7 @@
             var r = remise;
             var detailed = isAmount(r.prix) && isAmount(r.prixRemise) && r.prixRemise <= r.prix;
             var head = document.querySelector('.inscr-p_head .inscr-p_note:not([id])');
-            if (head) head.textContent = INTRO;
+            if (head) head.textContent = document.querySelector('[data-ordo-pause="masquee"]') ? INTRO_SANS_PAUSE : INTRO;
 
             while (target.firstChild) target.removeChild(target.firstChild);
             target.appendChild(el('div', 'inscr-p_kicker', 'Votre offre en cours'));
