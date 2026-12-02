@@ -55,6 +55,58 @@
     return rebuilt;
   }
 
+  // The ordonnance / conseil iframe takes the height of its content (same
+  // origin, so its document is readable). With a fixed 600px the bottom of
+  // the page (conseils patients, buttons) was cut off and had to be scrolled
+  // INSIDE the iframe, with no visible scrollbar on macOS. 600px stays the
+  // minimum, so short pages and the loading state look as before.
+  var MIN_IFRAME_HEIGHT = 600;
+  var MAX_IFRAME_ADJUSTMENTS = 20; // per loaded document: stops a feedback loop (content sized in vh)
+
+  function fitIframeHeight(iframe) {
+    var doc;
+    try {
+      doc = iframe.contentDocument;
+    } catch (e) {
+      return; // other origin: keep the fixed height
+    }
+    if (!doc || !doc.documentElement || !doc.body) return;
+
+    var adjustments = 0;
+    function apply() {
+      var before = iframe.style.height;
+      // A document is never shorter than its iframe: measure at the minimum
+      // height, or a short ordonnance opened after a long one would keep the
+      // long one's height (blank space below). Set, read and set again in the
+      // same task: nothing is painted in between.
+      iframe.style.height = MIN_IFRAME_HEIGHT + 'px';
+      var h = Math.ceil(Math.max(doc.documentElement.scrollHeight, doc.body.scrollHeight));
+      if (!h) {
+        iframe.style.height = before; // document not laid out yet: leave it as it was
+        return;
+      }
+      var target = Math.max(MIN_IFRAME_HEIGHT, h);
+      iframe.style.height = target + 'px';
+      if (Math.abs(target - (parseFloat(before) || 0)) < 2) return; // unchanged
+      adjustments += 1;
+      if (adjustments > MAX_IFRAME_ADJUSTMENTS && iframe._ordoFitObserver) {
+        iframe._ordoFitObserver.disconnect();
+      }
+    }
+
+    if (iframe._ordoFitObserver) iframe._ordoFitObserver.disconnect();
+    iframe._ordoFitObserver = null;
+    apply();
+    // Content that changes size after load (images, the embedded app's
+    // buttons, "Personnaliser") is followed with a ResizeObserver of the
+    // iframe's own window.
+    var RO = iframe.contentWindow && iframe.contentWindow.ResizeObserver;
+    if (typeof RO === 'function') {
+      iframe._ordoFitObserver = new RO(apply);
+      iframe._ordoFitObserver.observe(doc.body);
+    }
+  }
+
   function init() {
     var paywallElem = $('.rappels-cliniques-content .rc_hidden_warning_wrapper, .rappels-cliniques_content .paywall_warning-wrapper');
     var spinnerSafetyTimeout = null;
@@ -237,6 +289,7 @@
         // Define the load event handler
         function iframeLoadHandler(event) {
           iframe.dataset.loaded = '1';
+          fitIframeHeight(iframe);
           if (spinnerSafetyTimeout) {
             clearTimeout(spinnerSafetyTimeout);
             spinnerSafetyTimeout = null;
@@ -310,6 +363,7 @@
       if (!tab) return;
 
       ev.target.dataset.loaded = '1';
+      fitIframeHeight(ev.target);
       if (spinnerSafetyTimeout) {
         clearTimeout(spinnerSafetyTimeout);
         spinnerSafetyTimeout = null;
