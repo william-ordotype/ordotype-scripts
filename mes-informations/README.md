@@ -38,11 +38,14 @@ Consolidated scripts for the 6 `/membership/mes-informations*` Webflow pages. Al
 <!-- Finsweet: CMS Select or Attributes v2 depending on page -->
 <script async src="https://cdn.jsdelivr.net/npm/@finsweet/attributes-cmsselect@1/cmsselect.js"></script>
 
-<!-- Geotargetly callback (if used on this page) -->
+<!-- Geotargetly callback (pages with the hidden user_country field) -->
 <script>
 function geotargetly_loaded(){
   var el = document.getElementById('user_country');
-  if (el) el.value = geotargetly_country_name();
+  if (!el) return;
+  var nom = '';
+  try { nom = ordoPaysFr(geotargetly_country_code()); } catch (e) {}
+  el.value = nom || geotargetly_country_name();
 }
 </script>
 
@@ -58,15 +61,25 @@ window.MES_INFOS_CONFIG = { /* ... */ };
 <!-- Loader (single script replaces all previous inline scripts) -->
 <script defer src="https://cdn.jsdelivr.net/gh/william-ordotype/ordotype-scripts@main/mes-informations/loader.js"></script>
 
-<!-- Geotargetly tracking (page-specific ID, keep inline) -->
-<script>
-(function(g,e,o,t,a,r,ge,tl,y){
-t=g.getElementsByTagName(e)[0];y=g.createElement(e);y.async=true;
-y.src='https://g792337341.co/gl?id=YOUR_ID&refurl='+g.referrer+'&winurl='+encodeURIComponent(window.location);
-t.parentNode.insertBefore(y,t);
-})(document,'script');
-</script>
+<!-- Visitor country (replaces the inline Geotargetly snippet) -->
+<script async src="https://cdn.jsdelivr.net/gh/william-ordotype/ordotype-scripts@<sha>/shared/visitor-country.js"></script>
 ```
+
+`shared/visitor-country.js` fills the hidden `user_country` field:
+
+- time zone `Europe/Paris`: the field gets `France` on load and again at
+  submit (document capture listener, before Memberstack reads the form,
+  since Memberstack pre-fills the field with the stored country). Geo
+  Targetly is not called, so these views no longer count against its quota.
+- any other time zone, or no readable time zone: the Geo Location script is
+  loaded as before (site-wide ID `-P234oQIZlygUwMR-CIg`, `privacy`); the
+  header callback above writes the country.
+- no `user_country` field on the page: nothing happens.
+
+Pages using it: the six static Mes informations pages (`mes-informations`,
+`-praticien`, `-praticien-sepa`, `-internes`, `-module`,
+`specialite-medicale-manquante`) and the CMS template `/mes-informations/<slug>`.
+Test: `node test/visitor-country.js`
 
 ## Config reference
 
