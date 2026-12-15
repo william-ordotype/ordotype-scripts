@@ -49,20 +49,27 @@
   // Most prescriptions use #print-cp-ordo (direct PDF link). The PDF-less
   // ones expose #print-button-cp and need print-handler.js. Skip the
   // eager load; fetch on first click instead.
+  // Triggers: #print-button-cp and [data-cp-print="fallback"].
   function installLazyPrint() {
     var attach = function() {
-      var btn = document.getElementById('print-button-cp');
-      if (!btn) return;
+      var nodes = []
+        .concat(Array.prototype.slice.call(document.querySelectorAll('#print-button-cp')))
+        .concat(Array.prototype.slice.call(document.querySelectorAll('[data-cp-print="fallback"]')));
+      if (nodes.length === 0) return;
       var lazyPrint = function(e) {
         e.preventDefault();
-        btn.removeEventListener('click', lazyPrint);
+        var clickedBtn = e.currentTarget;
+        nodes.forEach(function(n) { n.removeEventListener('click', lazyPrint); });
         var s = document.createElement('script');
         s.crossOrigin = 'anonymous';
         s.src = `${BASE}/print-handler.js`;
-        s.onload = function() { btn.click(); };
+        // Replay without bubbling, as installLazyCopy does.
+        s.onload = function() {
+          clickedBtn.dispatchEvent(new MouseEvent('click', { bubbles: false, cancelable: true }));
+        };
         document.head.appendChild(s);
       };
-      btn.addEventListener('click', lazyPrint);
+      nodes.forEach(function(n) { n.addEventListener('click', lazyPrint); });
     };
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', attach);
