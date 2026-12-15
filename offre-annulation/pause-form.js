@@ -19,8 +19,8 @@
  * subscriptions tab of the account and keeps the form hidden (the answer would not change), reported
  * as PauseFormNotEligible with the error code. Legacy forms are unchanged.
  * Quand tous les abonnements payants du membre sont des plans connus hors MG (internes, modules),
- * offre-annulation/loader.js retire le bloc de la pause avant l'arrivée de ce script ; le 409 reste
- * le filet pour les autres cas.
+ * offre-annulation/loader.js retire le bloc de la pause ; le 409 reste le filet pour les autres cas.
+ * Son rapport dit alors pourquoi la pause était affichée (window.OrdoPauseDecision, posé par le chargeur).
  *
  * Requires: window.OrdoMemberstack (memberstack-utils.js loaded first)
  *
@@ -176,7 +176,7 @@
             .then(function(response) {
                 if (response === null) return;
                 if (action && response.status === 409) {
-                    refuse(NOTICES.notEligible, 'server returned 409' + (response.body ? ': ' + String(response.body).slice(0, 100) : ''));
+                    refuse(NOTICES.notEligible, 'server returned 409' + (response.body ? ': ' + String(response.body).slice(0, 100) : '') + shownBecause());
                     return;
                 }
                 hideElement(waiting);
@@ -200,6 +200,16 @@
                 showElement(error);
                 submitting = false;
             });
+    }
+
+    /**
+     * Why the pause was on screen for a member it does not apply to, as left by the loader: plan ids
+     * and statuses only. No decision = an older loader kept in the browser's cache.
+     */
+    function shownBecause() {
+        var d = window.OrdoPauseDecision;
+        if (!d) return ' | loader gave no reason';
+        return ' | shown: ' + d.reason + ' | memory: ' + d.memory + ' | live: ' + d.live;
     }
 
     /**
