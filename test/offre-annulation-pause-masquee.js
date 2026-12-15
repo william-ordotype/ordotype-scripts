@@ -12,10 +12,10 @@
  *   - praticien MG (chaque plan de MG_PLAN_IDS de pause-form.js), interne + plan inconnu, interne + MG,
  *     interne + MG impayé (non résilié), plan interne résilié seul, interne gratuit seul, données
  *     absentes ou illisibles : rien ne bouge ;
- *   - offre praticien Belgique seule : pause masquée (le serveur et les scénarios Make ne traitent que
- *     le produit MG France) ; Belgique + MG France : rien ne bouge ;
+ *   - offre praticien Belgique ou Profession paramédicale seule : pause masquée (le serveur et les
+ *     scénarios Make ne traitent que le produit MG France) ; l'une d'elles + MG France : rien ne bouge ;
  *   - la liste du chargeur suit shared/memberstack-utils.js (internes + modules payants + AIMGL), plus
- *     les seules offres praticien hors France de HORS_FRANCE, et ne contient aucun autre plan MG ;
+ *     les seules offres de HORS_MG_FRANCE, et ne contient aucun autre plan MG ;
  *   - gabarit où la pause partage son bloc avec un autre formulaire : seuls le formulaire de la pause
  *     et ses messages sont masqués.
  *
@@ -40,10 +40,11 @@ const INTRO_SANS_PAUSE = 'Avant de confirmer la résiliation, voici une autre po
 const INTERNE = 'pln_compte-interne-sy4j0oft';
 const RHUMATO = 'pln_module-rhumatologie-kei40zul';
 const AIMGL = 'pln_compte-interne-aimgl-qb4h0oj3';
-// Offres praticien hors France où la pause est cachée exprès : seule exception admise parmi les plans
-// de compte praticien (KEEPS_ACCESS_PLAN_IDS).
+// Offres hors MG France où la pause est cachée exprès : seules exceptions admises parmi les plans de
+// compte praticien (KEEPS_ACCESS_PLAN_IDS).
 const BELGIQUE = 'pln_praticien-belgique-2p70qka';
-const HORS_FRANCE = [BELGIQUE];
+const PARAMEDICAL = 'pln_compte-ide-1gq10bkx';
+const HORS_MG_FRANCE = [BELGIQUE, PARAMEDICAL];
 
 function idsDe(source, declaration) {
   const m = source.match(new RegExp(declaration + ' = (\\[[\\s\\S]*?\\]);'));
@@ -149,8 +150,8 @@ verifier('interne en essai (TRIALING) : pause masquée', () => {
   masquee(page({ memoire: { planConnections: [plan(INTERNE, 'TRIALING')] } }), 'interne en essai');
 });
 
-verifier('offre praticien Belgique seule : pause masquée', () => {
-  masquee(page({ memoire: { planConnections: [plan(BELGIQUE)] } }), 'Belgique seule');
+verifier('offre Belgique ou Profession paramédicale seule : pause masquée', () => {
+  HORS_MG_FRANCE.forEach((id) => masquee(page({ memoire: { planConnections: [plan(id)] } }), id + ' seule'));
 });
 
 verifier('interne + plan MG résilié : pause masquée (rien de MG à mettre en pause)', () => {
@@ -174,8 +175,8 @@ verifier('interne + praticien MG : pause visible', () => {
   visible(page({ memoire: { planConnections: [plan(INTERNE), plan(MG_PLAN_IDS[0])] } }), 'interne + MG');
 });
 
-verifier('offre Belgique + praticien MG France : pause visible', () => {
-  visible(page({ memoire: { planConnections: [plan(BELGIQUE), plan(MG_PLAN_IDS[0])] } }), 'Belgique + MG');
+verifier('offre Belgique ou Profession paramédicale + praticien MG France : pause visible', () => {
+  HORS_MG_FRANCE.forEach((id) => visible(page({ memoire: { planConnections: [plan(id), plan(MG_PLAN_IDS[0])] } }), id + ' + MG'));
 });
 
 verifier('interne + plan MG impayé (non résilié) : pause visible, le serveur l\'accepte', () => {
@@ -241,19 +242,19 @@ verifier('page sans formulaire de pause : rien ne casse', () => {
 });
 
 // --- Listes ---------------------------------------------------------------
-verifier('la liste du chargeur suit shared/memberstack-utils.js et ne contient aucun plan MG hors HORS_FRANCE', () => {
+verifier('la liste du chargeur suit shared/memberstack-utils.js et ne contient aucun plan MG hors HORS_MG_FRANCE', () => {
   const dom = new JSDOM('', { url: URL_PAGE, runScripts: 'outside-only', virtualConsole: new VirtualConsole() });
   dom.window.console.log = () => {};
   dom.window.eval(UTILS);
   const ms = dom.window.OrdoMemberstack;
-  const attendus = Array.from(ms.ALLOWED_INTERN_PLAN_IDS).concat(Array.from(ms.PAID_MODULE_PLAN_IDS), [AIMGL], HORS_FRANCE);
+  const attendus = Array.from(ms.ALLOWED_INTERN_PLAN_IDS).concat(Array.from(ms.PAID_MODULE_PLAN_IDS), [AIMGL], HORS_MG_FRANCE);
   assert.ok(Array.from(ms.END_OF_INTERNSHIP_PLAN_IDS).includes(AIMGL), 'AIMGL vient de END_OF_INTERNSHIP_PLAN_IDS');
   const liste = plansSansPause();
   assert.deepStrictEqual(liste.slice().sort(), attendus.slice().sort());
   assert.deepStrictEqual(liste.filter((id) => MG_PLAN_IDS.includes(id)), [], 'aucun plan MG de pause-form.js');
   const praticien = Array.from(ms.KEEPS_ACCESS_PLAN_IDS);
-  assert.deepStrictEqual(liste.filter((id) => praticien.includes(id) && !HORS_FRANCE.includes(id)), [], 'aucun plan de compte praticien hors HORS_FRANCE');
-  HORS_FRANCE.forEach((id) => assert.ok(praticien.includes(id), id + ' est bien un plan de compte praticien connu'));
+  assert.deepStrictEqual(liste.filter((id) => praticien.includes(id) && !HORS_MG_FRANCE.includes(id)), [], 'aucun plan de compte praticien hors HORS_MG_FRANCE');
+  HORS_MG_FRANCE.forEach((id) => assert.ok(praticien.includes(id), id + ' est bien un plan de compte praticien connu'));
 });
 
 console.log('\n' + passes + ' vérifications passent' + (echecs.length ? ', ' + echecs.length + ' échouent' : ''));

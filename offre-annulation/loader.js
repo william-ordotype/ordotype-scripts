@@ -80,7 +80,7 @@
     // PAID_MODULE_PLAN_IDS) plus le compte interne AIMGL : ce chargeur passe avant memberstack-utils.js
     // et ne peut pas lire window.OrdoMemberstack. test/offre-annulation-pause-masquee.js vérifie que la
     // copie suit l'original. Ne jamais y mettre un plan MG France : la pause serait cachée à un
-    // praticien. Seule exception, les offres praticien hors France listées en bas : la pause (serveur
+    // praticien. Seule exception, les offres hors MG France listées en bas : la pause (serveur
     // member-forms, scénarios Make de pause et de reprise) ne traite que le produit MG France, ces
     // membres recevaient un 409 `abonnement_absent` (Sentry ORDOTYPE-FRONTEND-1NW).
     const PLANS_SANS_PAUSE = [
@@ -96,8 +96,9 @@
         'pln_module-rhumatologie-kei40zul',
         'pln_soins-palliatifs-paid-plan-6tc60az6',
         'pln_udr-paid-plan-dt380ts4',
-        // Offres praticien hors France (pause non gérée)
-        'pln_praticien-belgique-2p70qka'
+        // Autres offres hors MG France (pause non gérée)
+        'pln_praticien-belgique-2p70qka', // Module Médecine Générale (BE)
+        'pln_compte-ide-1gq10bkx' // Profession paramédicale
     ];
     const INTRO_AVEC_PAUSE = 'Avant de confirmer la résiliation, voici deux autres possibilités.';
     const INTRO_SANS_PAUSE = 'Avant de confirmer la résiliation, voici une autre possibilité.';
