@@ -70,11 +70,15 @@
     // abonnement Stripe Médecine générale non résilié : un interne cliquait et recevait un 409
     // `abonnement_absent` (Sentry ORDOTYPE-FRONTEND-1NW). Le bloc entier (titre, texte, bouton, messages)
     // et le séparateur qui le précède sont donc retirés quand TOUS les abonnements payants du membre
-    // sont des plans connus hors MG. La décision ne dépend que du localStorage : elle est prise ici, au
-    // même moment que le masquage de l'offre ci-dessus, et pas dans pause-form.js qui n'arrive qu'après
+    // sont des plans connus hors MG. La décision se prend d'abord sur le localStorage : ici, au même
+    // moment que le masquage de l'offre ci-dessus, et pas dans pause-form.js qui n'arrive qu'après
     // cinq autres scripts chargés l'un après l'autre (la page sauterait sous les yeux du membre).
-    // Dans le doute (plan inconnu, données absentes ou illisibles), rien n'est masqué : le 409 et son
-    // message (pause-form.js) restent le filet. Masquage voulu : pas de rapport Sentry, un log suffit.
+    // Si le localStorage ne montre aucun abonnement payant à juger (absent, illisible, incomplet), le
+    // membre est relu en direct auprès de Memberstack, la place du bloc gardée pendant LIVE_WAIT au plus.
+    // Un plan inconnu, une erreur, un délai dépassé : le bloc s'affiche, le 409 et son message
+    // (pause-form.js) restent le filet. Une fois affiché, il n'est plus jamais retiré.
+    // Masquage voulu : pas de rapport Sentry, un log suffit. La raison d'un affichage est gardée dans
+    // window.OrdoPauseDecision, que pause-form.js joint à son rapport en cas de 409.
 
     // Plans connus hors MG. Copie de shared/memberstack-utils.js (ALLOWED_INTERN_PLAN_IDS, puis
     // PAID_MODULE_PLAN_IDS) plus le compte interne AIMGL : ce chargeur passe avant memberstack-utils.js
@@ -94,18 +98,48 @@
         'pln_soins-palliatifs-paid-plan-6tc60az6',
         'pln_udr-paid-plan-dt380ts4'
     ];
-    const INTRO_AVEC_PAUSE = 'Avant de confirmer la résiliation, voici deux autres possibilités.';
-    const INTRO_SANS_PAUSE = 'Avant de confirmer la résiliation, voici une autre possibilité.';
+    // Texte d'intro avec la pause -> sans elle : celui de la page, puis celui de current-offer.js, qui a
+    // pu passer avant la fin de la relecture.
+    const INTROS = [
+        ['Avant de confirmer la résiliation, voici deux autres possibilités.',
+            'Avant de confirmer la résiliation, voici une autre possibilité.'],
+        ['Avant de confirmer la résiliation, voici votre offre en cours et une autre possibilité.',
+            'Avant de confirmer la résiliation, voici votre offre en cours.']
+    ];
+    const LIVE_WAIT = 3000;
+    const LIVE_POLL = 100;
+
+    // Ce que le chargeur a vu et décidé, sans aucune identité : plans, statuts, présence d'un abonnement.
+    const pauseDecision = { shown: true, reason: '', memory: '', live: 'not read' };
 
     // Les plans du membre tels que Memberstack les garde (`_ms-mem`), null si rien n'est lisible.
     function memberPlans() {
         try {
             const raw = localStorage.getItem('_ms-mem');
             const member = raw ? JSON.parse(raw) : null;
-            return member && typeof member === 'object' ? member.planConnections : null;
+            const known = member && typeof member === 'object';
+            pauseDecision.memory = known ? plansSummary(member.planConnections) : 'absent';
+            return known ? member.planConnections : null;
         } catch (e) {
+            pauseDecision.memory = 'unreadable';
             return null;
         }
+    }
+
+    // « pln_xxx ACTIVE stripe, pln_yyy CANCELED free » : jamais d'identifiant de membre ni d'abonnement.
+    function plansSummary(plans) {
+        if (!Array.isArray(plans)) return 'no plan list';
+        if (!plans.length) return 'no plan';
+        return plans.slice(0, 6).map((c) => (c
+            ? c.planId + ' ' + c.status + (c.payment && c.payment.stripeSubscriptionId ? ' stripe' : ' free')
+            : 'empty')).join(', ') + (plans.length > 6 ? ', +' + (plans.length - 6) : '');
+    }
+
+    // Les abonnements payants non résiliés.
+    function paidPlans(plans) {
+        return Array.isArray(plans)
+            ? plans.filter((c) => c && c.status !== 'CANCELED' && c.payment && c.payment.stripeSubscriptionId)
+            : [];
     }
 
     // Vrai seulement si le membre a au moins un abonnement payant ACTIVE ou TRIALING et que tous ses
@@ -113,17 +147,25 @@
     // REQUIRES_PAYMENT…) compte comme les autres : le serveur accepte la pause sur un abonnement MG
     // non résilié, il ne faut pas la cacher à ce praticien.
     function pauseNotApplicable(plans) {
-        if (!Array.isArray(plans)) return false;
-        const paid = plans.filter((c) => c && c.status !== 'CANCELED' && c.payment && c.payment.stripeSubscriptionId);
-        return paid.some((c) => c.status === 'ACTIVE' || c.status === 'TRIALING') &&
-            paid.every((c) => PLANS_SANS_PAUSE.indexOf(c.planId) !== -1);
+        const paid = paidPlans(plans);
+        return paid.some((c) => c.status === 'ACTIVE' || c.status === 'TRIALING') && !paid.some(outsideList);
     }
 
-    // Le bloc `.inscr-p_actions` de la pause, s'il ne contient qu'elle ; sinon le formulaire et ses
-    // messages seuls. Le marqueur `data-ordo-pause` est lu par current-offer.js pour son texte d'intro.
-    function hidePause(form) {
+    function outsideList(c) {
+        return PLANS_SANS_PAUSE.indexOf(c.planId) === -1;
+    }
+
+    // Le bloc `.inscr-p_actions` de la pause s'il ne contient qu'elle, sinon null.
+    function pauseBlock(form) {
         const block = form.closest ? form.closest('.inscr-p_actions') : null;
-        if (block && !block.querySelector('#redeem-form, #cancel-form')) {
+        return block && !block.querySelector('#redeem-form, #cancel-form') ? block : null;
+    }
+
+    // Retire le bloc de la pause, ou le formulaire et ses messages seuls s'il partage son bloc.
+    // Le marqueur `data-ordo-pause` est lu par current-offer.js pour son texte d'intro.
+    function hidePause(form) {
+        const block = pauseBlock(form);
+        if (block) {
             const sep = block.previousElementSibling;
             if (sep && sep.classList.contains('inscr-p_sep')) sep.style.display = 'none';
             block.style.display = 'none';
@@ -136,13 +178,59 @@
             form.setAttribute('data-ordo-pause', 'masquee');
         }
         const intro = document.querySelector('.inscr-p_head .inscr-p_note:not([id])');
-        if (intro && intro.textContent.trim() === INTRO_AVEC_PAUSE) intro.textContent = INTRO_SANS_PAUSE;
+        const texts = intro ? INTROS.filter((t) => t[0] === intro.textContent.trim())[0] : null;
+        if (texts) intro.textContent = texts[1];
+        pauseDecision.shown = false;
         console.log(PREFIX, 'Pause masquée : aucun abonnement Médecine générale à mettre en pause');
     }
 
+    // Relit le membre en direct, la place du bloc gardée : `visibility` et non `display`, rien ne bouge.
+    // Une réponse arrivée après LIVE_WAIT ne change plus l'affichage, elle est seulement notée.
+    function recheckPause(form) {
+        const target = pauseBlock(form) || form;
+        let settled = false;
+        function settle(hide, reason) {
+            if (settled) return;
+            settled = true;
+            pauseDecision.reason = reason;
+            try {
+                if (hide) hidePause(form);
+            } finally {
+                target.style.visibility = '';
+            }
+        }
+        function poll() {
+            const ms = window.$memberstackDom;
+            if (!ms || typeof ms.getCurrentMember !== 'function') {
+                if (!settled) setTimeout(poll, LIVE_POLL);
+                return;
+            }
+            pauseDecision.live = 'asked';
+            Promise.resolve().then(() => ms.getCurrentMember({ useCache: false })).then((r) => {
+                const member = r && r.data;
+                const plans = member ? member.planConnections : null;
+                pauseDecision.live = (settled ? 'late: ' : '') + (member ? plansSummary(plans) : 'no member');
+                const hide = pauseNotApplicable(plans);
+                settle(hide, hide ? 'ruled out by the live read' : 'live read does not rule it out');
+            }).catch((err) => {
+                pauseDecision.live = 'error ' + ((err && err.name) || 'unknown');
+                settle(false, 'live read failed');
+            });
+        }
+        target.style.visibility = 'hidden';
+        setTimeout(() => settle(false, 'no live answer in ' + LIVE_WAIT + ' ms'), LIVE_WAIT);
+        poll();
+    }
+
     try {
+        window.OrdoPauseDecision = pauseDecision;
         const pauseForm = document.getElementById('pause-form');
-        if (pauseForm && pauseNotApplicable(memberPlans())) hidePause(pauseForm);
+        if (pauseForm) {
+            const plans = memberPlans();
+            if (pauseNotApplicable(plans)) hidePause(pauseForm);
+            else if (paidPlans(plans).some(outsideList)) pauseDecision.reason = 'paid plan outside the list';
+            else recheckPause(pauseForm);
+        }
     } catch (e) {
         // la pause reste affichée, le serveur décide comme avant
     }
