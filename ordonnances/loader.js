@@ -113,6 +113,22 @@
     }
   }
 
+  // Start every download at once. Without this, each script waited for the
+  // previous one to finish before its own download began. Preloading does not
+  // run anything: loadAll() still runs the scripts one by one, in order, and
+  // stops at the first failure. A browser without preload support behaves as before.
+  function preloadScripts(urls) {
+    urls.forEach(function(url) {
+      const link = document.createElement('link');
+      link.rel = 'preload';
+      link.as = 'script';
+      // Same mode as loadScript(), otherwise the file is downloaded twice.
+      link.crossOrigin = 'anonymous';
+      link.href = url;
+      document.head.appendChild(link);
+    });
+  }
+
   // Load a single script
   function loadScript(url) {
     return new Promise((resolve, reject) => {
@@ -140,14 +156,14 @@
     console.log('[OrdoOrdonnances] Loading...');
 
     try {
-      // Load shared utilities first — embed-mode must run before anything
+      // Shared utilities first — embed-mode must run before anything
       // that paints gated content so it can pre-reveal + strip skeletons.
-      await loadScript(`${SHARED_BASE}/embed-mode.js`);
-      await loadScript(`${SHARED_BASE}/memberstack-utils.js`);
-      await loadScript(`${SHARED_BASE}/error-reporter.js`);
+      const urls = ['embed-mode.js', 'memberstack-utils.js', 'error-reporter.js']
+        .map(file => `${SHARED_BASE}/${file}`)
+        .concat(SCRIPTS.map(file => file.startsWith('http') ? file : `${BASE}/${file}`));
 
-      for (const file of SCRIPTS) {
-        const url = file.startsWith('http') ? file : `${BASE}/${file}`;
+      preloadScripts(urls);
+      for (const url of urls) {
         await loadScript(url);
       }
       installLazyPrint();
