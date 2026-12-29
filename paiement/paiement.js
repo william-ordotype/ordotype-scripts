@@ -1,0 +1,777 @@
+/**
+ * Ordotype Paiement - Écran de paiement sur ordotype.fr
+ *
+ * Page Webflow /paiement, composant « Paiement ». Les textes et la mise en page se
+ * modifient dans Webflow ; ce script lit la session Stripe, remplit les montants et
+ * les dates, choisit la variante à montrer et place les champs de Stripe (Checkout
+ * Sessions, ui_mode custom).
+ *
+ * L'offre arrive par sessionStorage, déposée par la page d'offre
+ * (inscription-offre-speciale/paiement-integre.js). Sans offre : /nos-offres.
+ *
+ * Repli : si Stripe.js, la session ou un champ de Stripe ne se charge pas, la même
+ * offre est ouverte sur la page de paiement de Stripe. Un membre déjà abonné ou au
+ * paiement en attente retourne à la page de l'offre, qui affiche son état.
+ *
+ * Balisage attendu :
+ * - [data-paie="…"]          élément piloté par ce script (montré, masqué, écouté)
+ * - [data-paie-modele]       texte à jetons : {offre} {mois} {remise} {montant_jour}
+ *                            {echeances} {date} {periode} {duree} {montant}
+ *                            {date_apres} {montant_apres} {message}
+ * - #paie-element-paiement, #paie-element-adresse   emplacements des champs de Stripe
+ *
+ * Ne jamais écrire le secret de la session, l'IBAN ou le nom du titulaire dans une
+ * adresse, un journal, une alerte ou une mesure.
+ *
+ * ES2019 max (cf. eslint.config.js).
+ */
+(function() {
+  'use strict';
+
+  if (window.OrdoPaiement) return;
+  window.OrdoPaiement = true;
+
+  const PREFIX = '[OrdoPaiement]';
+  const STORAGE_KEY = 'ordo-paiement-offre';
+  const OFFERS_URL = '/nos-offres';
+  const SESSION_URL = 'https://checkout.ordotype.fr/.netlify/functions/create-checkout-session';
+  const ABANDON_URL = 'https://pricing.ordotype.fr/.netlify/functions/notify-webhook';
+  const STRIPE_JS = 'https://js.stripe.com/clover/stripe.js';
+  const STRIPE_TIMEOUT_MS = 8000;
+  const ATTEMPT_MAX_MS = 10000;
+  const RETRIES = 2;
+  const RETRY_DELAY_MS = 1000;
+  const ELEMENTS_TIMEOUT_MS = 15000;
+  const FUSEAU = 'Europe/Paris';
+  const JOURS_PAR_MOIS = 30.44;
+
+  const racine = document.querySelector('[data-paie="ecran"]');
+  if (!racine) {
+    console.warn(PREFIX, 'Composant « Paiement » absent de la page');
+    return;
+  }
+
+  // --- Page ---
+
+  const $ = (nom) => racine.querySelector('[data-paie="' + nom + '"]');
+
+  function montrer(nom, visible) {
+    const el = $(nom);
+    if (!el) return;
+    if (visible) el.removeAttribute('hidden');
+    else el.setAttribute('hidden', 'hidden');
+  }
+
+  // Espace insécable avant « : », « ? », « % », « € » : le signe ne passe jamais
+  // seul à la ligne.
+  const insecables = (texte) => texte.replace(/ (?=[:?!;%€»])/g, '\u00a0').replace(/« /g, '«\u00a0');
+
+  function soignerLesTextes() {
+    const parcours = document.createTreeWalker(racine, 4 /* NodeFilter.SHOW_TEXT */);
+    while (parcours.nextNode()) {
+      const noeud = parcours.currentNode;
+      const soigne = insecables(noeud.nodeValue);
+      if (soigne !== noeud.nodeValue) noeud.nodeValue = soigne;
+    }
+  }
+
+  // Textes à jetons tels qu'écrits dans Webflow, gardés pour pouvoir les remplir à
+  // nouveau quand la session change.
+  const modeles = Array.prototype.map.call(
+    racine.querySelectorAll('[data-paie-modele]'),
+    (el) => ({ el, texte: el.textContent })
+  );
+
+  function remplir(valeurs) {
+    modeles.forEach(({ el, texte }) => {
+      // Rempli par afficherErreur, et par elle seule.
+      if (texte.indexOf('{message}') !== -1) return;
+      const rempli = texte.replace(/\{([a-z_]+)\}/g, (jeton, nom) => (
+        valeurs[nom] === undefined || valeurs[nom] === null || valeurs[nom] === '' ? jeton : String(valeurs[nom])
+      ));
+      el.textContent = insecables(rempli);
+    });
+  }
+
+  function visible(el) {
+    return !el.closest('[hidden]');
+  }
+
+  // Un montant ou une date manquants ne doivent jamais s'afficher sous forme de jeton.
+  function jetonsVisibles() {
+    return modeles
+      .filter(({ el }) => visible(el))
+      .map(({ el }) => (el.textContent.match(/\{[a-z_]+\}/) || [])[0])
+      .filter(Boolean);
+  }
+
+  // --- Mesure et alertes ---
+
+  let offre = null;
+
+  function track(payload) {
+    try {
+      const complet = Object.assign({ page_location: window.location.href }, payload);
+      complet.option = (offre && offre.option) || 'default';
+      try {
+        complet.rollout_reason = localStorage.getItem('ordo_rollout') ? 'override' : 'open';
+      } catch (e) {
+        complet.rollout_reason = 'open';
+      }
+      window.dataLayer = window.dataLayer || [];
+      window.dataLayer.push(complet);
+    } catch (e) {
+      // la mesure ne doit jamais casser la page
+    }
+  }
+
+  // Un seul événement pour tout l'écran, une étape par valeur. Chaque étape compte
+  // une fois par affichage, sauf le clic et l'erreur, qui peuvent se répéter.
+  const etapesVues = {};
+  function etape(nom, extra) {
+    const repetable = nom === 'bouton_clique' || nom === 'erreur';
+    if (etapesVues[nom] && !repetable) return;
+    etapesVues[nom] = true;
+    track(Object.assign({ event: 'paiement_etape', etape: nom }, extra));
+  }
+
+  function report(contexte, err, reseau) {
+    console.error(PREFIX, contexte, err && err.name);
+    try {
+      const reporter = window.OrdoErrorReporter;
+      if (!reporter) return;
+      // Un message de Stripe peut citer le secret de la session : il est retiré.
+      const e = new Error(String((err && err.message) || err).replace(/cs_(live|test)_[\w%-]+/g, 'cs_…'));
+      e.name = (err && err.name) || 'Error';
+      if (reseau && typeof reporter.reportNetwork === 'function') reporter.reportNetwork('OrdoPaiement:' + contexte, e);
+      else reporter.report('OrdoPaiement:' + contexte, e);
+    } catch (e) {
+      // never throw from the reporting path
+    }
+  }
+
+  function erreurNommee(nom, message) {
+    const err = new Error(message);
+    err.name = nom;
+    return err;
+  }
+
+  // --- Offre déposée par la page d'offre ---
+
+  const cheminInterne = (valeur) => typeof valeur === 'string' && /^\/(?!\/)/.test(valeur);
+
+  function lireOffre() {
+    try {
+      const lue = JSON.parse(sessionStorage.getItem(STORAGE_KEY));
+      if (!lue || lue.v !== 1 || !lue.priceId || !cheminInterne(lue.page)) return null;
+      return lue;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function quitter(adresse) {
+    window.location.replace(adresse);
+  }
+
+  // --- Membre ---
+
+  function clientStripe() {
+    const ms = window.OrdoMemberstack;
+    if (!ms) return Promise.resolve(null);
+    if (ms.stripeCustomerId || typeof ms.waitFor !== 'function') return Promise.resolve(ms.stripeCustomerId || null);
+    return ms.waitFor('stripeCustomerId').then((api) => (api && api.stripeCustomerId) || null);
+  }
+
+  // Même lecture que pricing/stripe-checkout.js : le serveur exige le jeton du membre.
+  function jetonDuMembre() {
+    return new Promise((resolve) => {
+      let essais = 0;
+      (function attendre() {
+        if (window.$memberstackDom) return resolve(window.$memberstackDom);
+        essais += 1;
+        if (essais > 50) return resolve(null);
+        setTimeout(attendre, 200);
+      })();
+    }).then((ms) => {
+      if (!ms || typeof ms.getMemberCookie !== 'function') {
+        throw erreurNommee('MemberstackMissing', 'Memberstack not ready after 10 s');
+      }
+      return Promise.resolve().then(() => ms.getMemberCookie()).then((t) => (t ? String(t) : ''), () => '');
+    }).then((jeton) => {
+      if (!jeton) throw erreurNommee('MemberTokenMissing', 'No member token');
+      return jeton;
+    });
+  }
+
+  // --- Session Stripe ---
+
+  function unEssai(options) {
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    let minuteur;
+    const coupure = new Promise((resolve, reject) => {
+      minuteur = setTimeout(() => {
+        try { if (ctrl) ctrl.abort(); } catch (e) { /* la course suffit */ }
+        reject(erreurNommee('SessionTimeout', 'No session response after ' + ATTEMPT_MAX_MS + ' ms'));
+      }, ATTEMPT_MAX_MS);
+    });
+    const envoi = fetch(SESSION_URL, ctrl ? Object.assign({}, options, { signal: ctrl.signal }) : options);
+    return Promise.race([envoi, coupure]).then((rep) => {
+      clearTimeout(minuteur);
+      return rep;
+    }, (err) => {
+      clearTimeout(minuteur);
+      throw err;
+    });
+  }
+
+  function avecReprise(options, restants) {
+    return unEssai(options).catch((err) => {
+      if (restants > 0 && (err instanceof TypeError || err.name === 'TypeError' || err.name === 'SessionTimeout')) {
+        return new Promise((r) => setTimeout(r, RETRY_DELAY_MS)).then(() => avecReprise(options, restants - 1));
+      }
+      throw err;
+    });
+  }
+
+  async function demanderSession(client, integre) {
+    const corps = {
+      stripeCustomerId: client,
+      priceId: offre.priceId,
+      couponId: offre.couponId,
+      successUrl: offre.successUrl,
+      cancelUrl: offre.cancelUrl,
+      payment_method_types: offre.paymentMethods
+    };
+    const headers = { 'Content-Type': 'application/json' };
+    if (integre) {
+      corps.integre = offre.mode === 'carte' ? 'carte' : true;
+      headers.Authorization = 'Bearer ' + await jetonDuMembre();
+    }
+    const rep = await avecReprise({ method: 'POST', headers, body: JSON.stringify(corps) }, RETRIES);
+    const data = await rep.json().catch(() => null);
+    if (rep.status === 409) return { dejaAbonne: true };
+    if (!rep.ok || !data) throw erreurNommee('SessionRefused', 'Session API error: ' + rep.status);
+    if (data.reason === 'currency_mismatch') {
+      if (/^https:\/\/www\.ordotype\.fr\//.test(data.redirectUrl || '')) return { ailleurs: data.redirectUrl };
+      throw erreurNommee('SessionRefused', 'Session API error: currency_mismatch');
+    }
+    return data;
+  }
+
+  // --- Repli : page de paiement de Stripe ---
+
+  // Relance des paniers abandonnés, comme shared/stripe-checkout.js.
+  function signalerPanier(client, session) {
+    const ms = window.OrdoMemberstack || {};
+    const data = JSON.stringify({
+      type: 'abandon-cart',
+      timestamp: new Date().toISOString(),
+      checkoutSessionId: session.sessionId,
+      url: session.url,
+      stripeCustomerId: client,
+      memberstackUserId: ms.memberId || null,
+      memberstackEmail: ms.email || null,
+      option: offre.option,
+      priceId: offre.priceId,
+      couponId: offre.couponId,
+      successUrl: offre.successUrl,
+      cancelUrl: offre.cancelUrl,
+      originPage: window.location.href,
+      paymentMethods: offre.paymentMethods
+    });
+    if (navigator.sendBeacon) navigator.sendBeacon(ABANDON_URL, new Blob([data], { type: 'text/plain' }));
+  }
+
+  let repliEnCours = false;
+  async function repli(client, raison) {
+    if (repliEnCours) return;
+    repliEnCours = true;
+    racine.setAttribute('data-paie-etat', 'chargement');
+    viderLesChamps();
+    montrer('aide-btn', false);
+    montrer('attente', false);
+    montrer('attente-repli', true);
+    etape('repli', { raison });
+    try {
+      const session = await demanderSession(client, false);
+      if (session.dejaAbonne) return quitter(offre.page);
+      if (session.ailleurs) return quitter(session.ailleurs);
+      if (!session.url) throw erreurNommee('SessionRefused', 'Invalid session payload');
+      try {
+        signalerPanier(client, session);
+        track({ event: 'stripe_signup_click', checkoutSessionId: session.sessionId });
+      } catch (err) {
+        report('panier', err);
+      }
+      window.location.href = session.url;
+    } catch (err) {
+      report('repli', err, true);
+      track({ event: 'checkout_failed', checkout_source: 'paiement', failure_reason: err.name || 'other' });
+      montrer('attente-repli', false);
+      bouton('erreur');
+      afficherErreur(null);
+      etape('erreur', { type_erreur: 'chargement' });
+      auClic = () => window.location.reload();
+    }
+  }
+
+  // --- Lecture de la session : montants, dates, variante ---
+
+  function formats(session) {
+    const devise = String(session.currency || 'eur').toUpperCase();
+    const diviseur = session.minorUnitsAmountDivisor || 100;
+    return {
+      montant: (unites) => {
+        const decimales = unites % diviseur === 0 ? 0 : 2;
+        return new Intl.NumberFormat('fr-FR', {
+          style: 'currency',
+          currency: devise,
+          minimumFractionDigits: decimales,
+          maximumFractionDigits: decimales
+        }).format(unites / diviseur);
+      },
+      date: (instant) => new Intl.DateTimeFormat('fr-FR', {
+        day: 'numeric', month: 'long', year: 'numeric', timeZone: FUSEAU
+      }).format(instant).replace(/^1 /, '1er '),
+      mois: (instant) => new Intl.DateTimeFormat('fr-FR', { month: 'long', timeZone: FUSEAU }).format(instant)
+    };
+  }
+
+  // Même jour du mois, N mois plus tard ; un 31 qui n'existe pas devient le dernier
+  // jour du mois d'arrivée (règle du serveur et de Stripe).
+  function ajouterMois(instant, mois) {
+    const d = new Date(instant.getTime());
+    const jour = d.getUTCDate();
+    d.setUTCDate(1);
+    d.setUTCMonth(d.getUTCMonth() + mois);
+    const dernier = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+    d.setUTCDate(Math.min(jour, dernier));
+    return d;
+  }
+
+  function enumerer(mots) {
+    const avecEn = mots.map((m) => 'en ' + m);
+    if (avecEn.length < 2) return avecEn.join('');
+    return avecEn.slice(0, -1).join(', ') + ' et ' + avecEn[avecEn.length - 1];
+  }
+
+  /**
+   * Tout ce que l'écran affiche, tiré de la session et de rien d'autre.
+   * `variante` : 'essai' (0 € aujourd'hui) ou 'payer' (un montant est dû aujourd'hui).
+   */
+  function lire(session, maintenant) {
+    const f = formats(session);
+    const du = session.total.total.minorUnitsAmount;
+    const recurrent = session.recurring;
+    if (!recurrent || !recurrent.dueNext) throw erreurNommee('SessionIllisible', 'Session without recurring amounts');
+
+    const suivant = recurrent.dueNext;
+    const montant = suivant.total.minorUnitsAmount;
+    const parPeriode = (recurrent.interval === 'year' ? 12 : 1) * (recurrent.intervalCount || 1);
+
+    // Plein tarif : avant remise, taxe hors prix comprise s'il y en a une.
+    const brut = suivant.subtotal.minorUnitsAmount;
+    const net = brut - suivant.discount.minorUnitsAmount;
+    const taxe = suivant.taxExclusive ? suivant.taxExclusive.minorUnitsAmount : 0;
+    const plein = taxe && net > 0 ? Math.round(brut * (1 + taxe / net)) : brut;
+
+    const remise = (session.discountAmounts || []).filter((r) => r && r.recurring)[0] || null;
+    const moisDeRemise = remise && remise.recurring.type === 'repeating' ? remise.recurring.durationInMonths : null;
+
+    const finEssai = recurrent.trial && recurrent.trial.trialEnd ? new Date(recurrent.trial.trialEnd * 1000) : null;
+    const moisOfferts = finEssai ? Math.round((finEssai - maintenant) / 86400000 / JOURS_PAR_MOIS) : 0;
+
+    const valeurs = {
+      offre: offre.nom,
+      periode: recurrent.interval === 'year' ? 'an' : 'mois',
+      montant_jour: f.montant(du),
+      montant: f.montant(montant),
+      montant_apres: f.montant(plein)
+    };
+
+    if (du === 0) {
+      const premier = finEssai || (suivant.billingCycleAnchor ? new Date(suivant.billingCycleAnchor * 1000) : null);
+      if (!premier) throw erreurNommee('SessionIllisible', 'Session without first payment date');
+      // La remise court dès l'inscription, mois offerts compris.
+      const duree = moisDeRemise === null ? null : moisDeRemise - moisOfferts;
+      const limitee = duree !== null && duree > 0 && plein !== montant;
+      valeurs.date = f.date(premier);
+      valeurs.mois = moisOfferts || null;
+      if (limitee) {
+        valeurs.duree = duree;
+        valeurs.date_apres = f.date(ajouterMois(premier, duree));
+      }
+      return { variante: 'essai', valeurs, moisOfferts, limitee, suite: true, apres: limitee };
+    }
+
+    const echeances = [];
+    if (moisDeRemise !== null) {
+      for (let m = parPeriode; m < moisDeRemise; m += parPeriode) echeances.push(f.mois(ajouterMois(maintenant, m)));
+    }
+    const apres = moisDeRemise !== null;
+    valeurs.mois = moisDeRemise;
+    valeurs.remise = remise && remise.percentOff ? remise.percentOff : null;
+    valeurs.echeances = enumerer(echeances) || null;
+    if (apres) valeurs.date_apres = f.date(ajouterMois(maintenant, moisDeRemise));
+    return {
+      variante: 'payer',
+      valeurs,
+      moisOfferts: 0,
+      remiseEnTitre: apres && !!valeurs.remise,
+      echeances: echeances.length > 0,
+      // Remise sans fin ou absence de remise : une seule ligne de plus, sans changement de prix.
+      suite: !apres,
+      suiteDate: suivant.billingCycleAnchor ? new Date(suivant.billingCycleAnchor * 1000) : ajouterMois(maintenant, parPeriode),
+      apres
+    };
+  }
+
+  let variante = 'essai';
+
+  function afficher(session) {
+    const lu = lire(session, new Date());
+    variante = lu.variante;
+    const essai = variante === 'essai';
+    if (!essai && lu.suite) lu.valeurs.date = formats(session).date(lu.suiteDate);
+
+    const titre = essai
+      ? (lu.moisOfferts === 1 ? 'titre-un-mois' : lu.moisOfferts > 1 ? 'titre-n-mois' : 'titre-simple')
+      : (lu.remiseEnTitre ? 'titre-remise' : 'titre-simple');
+    ['titre-un-mois', 'titre-n-mois', 'titre-remise', 'titre-simple'].forEach((nom) => montrer(nom, nom === titre));
+
+    montrer('detail-jour', !essai && !!lu.echeances);
+    montrer('ligne-suite', lu.suite);
+    montrer('detail-suite-limitee', essai && !!lu.limitee);
+    montrer('detail-suite', !(essai && lu.limitee));
+    montrer('ligne-apres', lu.apres);
+    montrer('debit-plus-tard', essai);
+    montrer('debit-aujourdhui', !essai);
+    montrer('debit-suite', !essai && !!lu.echeances);
+
+    remplir(lu.valeurs);
+    const vides = jetonsVisibles();
+    if (vides.length) throw erreurNommee('SessionIllisible', 'Unfilled text: ' + vides.join(' '));
+    racine.setAttribute('data-paie-etat', 'pret');
+  }
+
+  // --- Bouton et erreurs ---
+
+  let auClic = null;
+
+  function bouton(etat) {
+    const btn = $('btn');
+    const encours = etat === 'encours';
+    montrer('btn-essai', etat === 'pret' && variante === 'essai');
+    montrer('btn-payer', etat === 'pret' && variante === 'payer');
+    montrer('btn-roue', encours);
+    montrer('btn-encours', encours);
+    montrer('btn-reessayer', etat === 'erreur');
+    montrer('securite', !encours);
+    montrer('ne-pas-fermer', encours);
+    if (!btn) return;
+    btn.disabled = encours;
+    if (encours) btn.setAttribute('aria-busy', 'true');
+    else btn.removeAttribute('aria-busy');
+  }
+
+  // `message` : refus de Stripe, déjà en français. Sans message : panne de réseau.
+  function afficherErreur(message) {
+    const texte = message ? String(message).trim().replace(/([^.!?])$/, '$1.') : '';
+    modeles.forEach(({ el, texte: modele }) => {
+      if (modele.indexOf('{message}') !== -1) el.textContent = insecables(modele.replace('{message}', () => texte));
+    });
+    montrer('erreur-refus', !!texte);
+    montrer('erreur-reseau', !texte);
+    montrer('erreur', true);
+  }
+
+  // --- Champs de Stripe ---
+
+  // Valeurs du design system d'Ordotype : les champs sont dans une iframe de Stripe,
+  // qui ne voit pas les styles de la page.
+  const POLICE = 'https://webflow-files-prod.global.ssl.fastly.net/604b9ac88b080efc7ce802bd/fonts/';
+  const APPARENCE = {
+    theme: 'stripe',
+    labels: 'above',
+    variables: {
+      colorPrimary: '#3454f6',
+      colorText: '#0c0e16',
+      colorTextSecondary: '#565862',
+      colorDanger: '#b42318',
+      colorBackground: '#ffffff',
+      fontFamily: 'Inter, Arial, sans-serif',
+      fontSizeBase: '16px',
+      borderRadius: '4px',
+      gridRowSpacing: '16px',
+      gridColumnSpacing: '16px'
+    },
+    rules: {
+      '.Label': { fontSize: '14px', lineHeight: '20px', fontWeight: '500', color: '#0c0e16', marginBottom: '6px' },
+      '.Input': { border: '1px solid #9a9ca5', boxShadow: 'none', padding: '12px', lineHeight: '20px' },
+      '.Input:focus': { border: '1px solid #3454f6', boxShadow: '0 0 0 1px #3454f6' },
+      '.Input--invalid': { border: '1px solid #c0281c', boxShadow: '0 0 0 1px #c0281c', color: '#0c0e16' },
+      '.Error': { fontSize: '14px', lineHeight: '20px', color: '#b42318' },
+      '.TermsText': { fontSize: '12px', lineHeight: '17px', color: '#565862' }
+    }
+  };
+  const POLICES = [
+    { family: 'Inter', weight: '400', src: 'url(' + POLICE + '6af301c295b67cc75f93220f-inter-v20-latin-exta-regular.woff2)' },
+    { family: 'Inter', weight: '500', src: 'url(' + POLICE + '6af301cf04510f93ebdfcb61-inter-v20-latin-exta-500.woff2)' }
+  ];
+
+  function chargerStripe() {
+    return new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      const minuteur = setTimeout(() => {
+        reject(erreurNommee('StripeJsTimeout', 'Stripe.js not loaded after ' + STRIPE_TIMEOUT_MS + ' ms'));
+      }, STRIPE_TIMEOUT_MS);
+      script.src = STRIPE_JS;
+      script.onload = () => {
+        clearTimeout(minuteur);
+        if (typeof window.Stripe === 'function') resolve(window.Stripe);
+        else reject(erreurNommee('StripeJsMissing', 'Stripe.js loaded without window.Stripe'));
+      };
+      script.onerror = () => {
+        clearTimeout(minuteur);
+        reject(erreurNommee('StripeJsBlocked', 'Failed to load: ' + STRIPE_JS));
+      };
+      document.head.appendChild(script);
+    });
+  }
+
+  const emplacements = {};
+
+  // Le champ va dans un bloc à lui : l'emplacement porte aussi le message d'attente.
+  function placer(element, id) {
+    const parent = document.getElementById(id);
+    if (!parent) throw erreurNommee('EmplacementAbsent', 'Missing #' + id);
+    const bloc = document.createElement('div');
+    parent.appendChild(bloc);
+    emplacements[id] = bloc;
+    element.mount(bloc);
+  }
+
+  function viderLesChamps() {
+    Object.keys(emplacements).forEach((id) => {
+      if (emplacements[id].parentNode) emplacements[id].parentNode.removeChild(emplacements[id]);
+      delete emplacements[id];
+    });
+    montrer('groupe-adresse', false);
+  }
+
+  function monterLesChamps(checkout) {
+    return new Promise((resolve, reject) => {
+      const minuteur = setTimeout(() => {
+        reject(erreurNommee('ElementsTimeout', 'Payment fields not ready after ' + ELEMENTS_TIMEOUT_MS + ' ms'));
+      }, ELEMENTS_TIMEOUT_MS);
+      const echec = (e) => {
+        clearTimeout(minuteur);
+        reject(erreurNommee('ElementsLoadError', ((e && e.error && e.error.message) || 'Payment fields failed to load')));
+      };
+
+      let attendus = 2;
+      const pret = () => {
+        attendus -= 1;
+        if (attendus > 0) return;
+        clearTimeout(minuteur);
+        resolve();
+      };
+
+      const paiement = checkout.createPaymentElement({
+        layout: { type: 'tabs', defaultCollapsed: false },
+        wallets: { applePay: 'never', googlePay: 'never', link: 'never' }
+      });
+      paiement.on('ready', pret);
+      paiement.on('loaderror', echec);
+      paiement.on('change', (e) => {
+        const carte = !!(e.value && e.value.type === 'card');
+        const moyen = carte ? 'carte' : 'iban';
+        montrer('aide-btn', !carte);
+        if (carte) fermerAide();
+        if (!e.empty) etape(carte ? 'carte_commencee' : 'iban_commence', { moyen });
+        if (e.complete) etape(carte ? 'carte_complete' : 'iban_complet', { moyen });
+      });
+      placer(paiement, 'paie-element-paiement');
+
+      const adresse = checkout.createBillingAddressElement({ fields: { phone: 'never' } });
+      adresse.on('ready', pret);
+      adresse.on('loaderror', echec);
+      placer(adresse, 'paie-element-adresse');
+    });
+  }
+
+  // --- Aide « Où trouver mon IBAN ? » ---
+
+  function fermerAide() {
+    const btn = $('aide-btn');
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+    montrer('aide', false);
+  }
+
+  function brancherAide() {
+    const btn = $('aide-btn');
+    if (!btn) return;
+    btn.addEventListener('click', () => {
+      const ouvrir = btn.getAttribute('aria-expanded') !== 'true';
+      btn.setAttribute('aria-expanded', String(ouvrir));
+      montrer('aide', ouvrir);
+    });
+  }
+
+  // --- Validation ---
+
+  // Même adresse que celle posée par le serveur (`return_url`), que Stripe suit
+  // lui-même quand la banque demande une redirection.
+  function adresseDeRetour(sessionId) {
+    const u = new URL(offre.successUrl || '/membership/mes-informations', window.location.origin);
+    u.searchParams.set('ordo_checkout', sessionId);
+    return u.toString();
+  }
+
+  const terminee = (session) => !!(session && session.status && session.status.type === 'complete');
+
+  function preparerValidation(actions, sessionId) {
+    let occupe = false;
+    let finie = false;
+
+    function reussir() {
+      if (finie) return;
+      finie = true;
+      etape('reussite');
+      try { sessionStorage.removeItem(STORAGE_KEY); } catch (e) { /* stockage indisponible */ }
+      window.location.href = adresseDeRetour(sessionId);
+    }
+
+    function lireSession() {
+      try { return actions.getSession(); } catch (e) { return null; }
+    }
+
+    function echouer(message, type, code) {
+      if (terminee(lireSession())) return reussir();
+      bouton('erreur');
+      afficherErreur(message);
+      etape('erreur', { type_erreur: type, code_erreur: code || 'aucun' });
+    }
+
+    async function valider() {
+      if (occupe || finie) return;
+      occupe = true;
+      montrer('erreur', false);
+      bouton('encours');
+      etape('bouton_clique');
+      try {
+        const avant = lireSession();
+        if (terminee(avant)) return reussir();
+        // Session ouverte depuis trop longtemps : une neuve, avec la même offre.
+        if (avant && avant.status && avant.status.type === 'expired') return window.location.reload();
+
+        // Champ vide ou IBAN incomplet : Stripe l'écrit sous le champ, rien à ajouter.
+        const controle = await actions.validateElements();
+        if (controle && (controle.type === 'error' || controle.error)) {
+          bouton('pret');
+          etape('erreur', { type_erreur: 'champ', code_erreur: 'aucun' });
+          return;
+        }
+
+        const resultat = await actions.confirm({ redirect: 'if_required' });
+        if (resultat && resultat.type === 'success') return reussir();
+        const err = (resultat && resultat.error) || {};
+        const horsLigne = navigator.onLine === false;
+        echouer(horsLigne ? null : err.message, horsLigne ? 'reseau' : 'refus', err.code);
+      } catch (err) {
+        report('validation', err, navigator.onLine === false);
+        echouer(null, 'reseau', err && err.name);
+      } finally {
+        occupe = false;
+      }
+    }
+
+    return { valider, reussir };
+  }
+
+  // --- Démarrage ---
+
+  async function demarrer() {
+    offre = lireOffre();
+    if (!offre) return quitter(OFFERS_URL);
+
+    const retour = $('retour');
+    if (retour) retour.setAttribute('href', cheminInterne(offre.retour) ? offre.retour : offre.page);
+
+    const client = await clientStripe();
+    if (!client) return quitter(offre.page);
+
+    // Stripe.js d'abord : s'il est bloqué, aucune session n'est ouverte pour rien.
+    let StripeJs;
+    try {
+      StripeJs = await chargerStripe();
+    } catch (err) {
+      report('stripe-js', err, true);
+      return repli(client, err.name);
+    }
+
+    let reponse;
+    try {
+      reponse = await demanderSession(client, true);
+    } catch (err) {
+      report('session', err, err.name !== 'SessionRefused');
+      return repli(client, err.name);
+    }
+    if (reponse.dejaAbonne) return quitter(offre.page);
+    if (reponse.ailleurs) return quitter(reponse.ailleurs);
+
+    try {
+      if (!reponse.clientSecret || !reponse.publishableKey) throw erreurNommee('SessionIllisible', 'Invalid session payload');
+      const checkout = StripeJs(reponse.publishableKey, { locale: 'fr' }).initCheckout({
+        clientSecret: reponse.clientSecret,
+        elementsOptions: { appearance: APPARENCE, fonts: POLICES, loader: 'auto' }
+      });
+      const charge = await checkout.loadActions();
+      if (charge.type !== 'success') {
+        throw erreurNommee('SessionIllisible', (charge.error && charge.error.message) || 'loadActions failed');
+      }
+      const actions = charge.actions;
+      afficher(actions.getSession());
+
+      const carteProposee = offre.mode === 'carte';
+      montrer('titre-iban', !carteProposee);
+      montrer('titre-moyens', carteProposee);
+
+      const validation = preparerValidation(actions, reponse.sessionId);
+      auClic = validation.valider;
+      checkout.on('change', (session) => {
+        if (terminee(session)) return;
+        try {
+          afficher(session);
+        } catch (err) {
+          report('session-change', err);
+        }
+      });
+
+      await monterLesChamps(checkout);
+      montrer('attente', false);
+      bouton('pret');
+      etape('formulaire_affiche');
+      track({ event: 'stripe_signup_click', checkoutSessionId: reponse.sessionId });
+    } catch (err) {
+      report('formulaire', err);
+      return repli(client, err.name);
+    }
+  }
+
+  soignerLesTextes();
+  brancherAide();
+  const btn = $('btn');
+  if (btn) btn.addEventListener('click', () => { if (auClic) auClic(); });
+
+  // Retour arrière du navigateur : l'écran revient figé, avec une session dépassée.
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted) window.location.reload();
+  });
+
+  demarrer().catch((err) => {
+    report('demarrage', err);
+    quitter(offre ? offre.page : OFFERS_URL);
+  });
+})();

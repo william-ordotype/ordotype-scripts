@@ -99,7 +99,11 @@ ordotype-scripts/
 ├── inscription-offre-speciale/  # Special offer signup pages
 │   ├── loader.js
 │   ├── not-connected-handler.js
+│   ├── paiement-integre.js  # Trial: the offer button opens /paiement
 │   └── countdown.js
+├── paiement/              # Payment page on ordotype.fr (Stripe Checkout Sessions, ui_mode custom)
+│   ├── loader.js
+│   └── paiement.js
 ├── probleme-de-paiement/  # Payment problem page (past-due accounts, SEPA only)
 │   ├── access-guard.js
 │   └── loader.js
@@ -1584,6 +1588,53 @@ window.INSCRIPTION_CONFIG = {
 
 ---
 
+## Paiement Page (`/paiement`)
+
+Payment page on ordotype.fr. Texts and layout belong to the Webflow component "Paiement"; Stripe draws the
+payment fields, the billing address and the SEPA mandate; `paiement.js` fills in amounts and dates, all read
+from the Stripe session (nothing hard-coded).
+
+### Files
+
+| File | Purpose |
+|------|---------|
+| `loader.js` | Loads `shared/memberstack-utils.js`, `shared/error-reporter.js` and `paiement.js` in order. If `paiement.js` does not load, sends the member back to the offer page |
+| `paiement.js` | Reads the offer from `sessionStorage`, asks the checkout function for a session (`integre`, with the member token), fills the page, mounts Stripe's fields, confirms, then goes to the return page with `?ordo_checkout=<session id>` |
+
+### Markup contract
+
+- `data-paie="…"`: element shown, hidden or listened to by the script. Do not rename.
+- `data-paie-modele`: text with tokens, editable in Webflow. Tokens: `{offre}` `{mois}` `{remise}` `{montant_jour}`
+  `{echeances}` `{date}` `{periode}` `{duree}` `{montant}` `{date_apres}` `{montant_apres}` `{message}`.
+  A visible token that cannot be filled sends the member to Stripe's page instead of showing it.
+- `#paie-element-paiement`, `#paie-element-adresse`: where Stripe's fields go.
+
+The button text depends only on the amount due today: `btn-essai` at 0, `btn-payer` (with the amount) above.
+
+### Fallback
+
+Stripe.js blocked, session refused or fields not loading: the same offer opens on Stripe's own payment page.
+A member who already has a subscription (409) goes back to the offer page.
+
+### Events
+
+`paiement_etape` with `etape`: `formulaire_affiche`, `iban_commence`, `iban_complet`, `carte_commencee`,
+`carte_complete`, `bouton_clique`, `erreur` (`type_erreur`, `code_erreur`), `reussite`, `repli` (`raison`).
+`stripe_signup_click` is pushed once, as on the other pages. Never the IBAN, the name or the session secret.
+
+### Usage in Webflow
+
+```html
+<script defer src="https://cdn.jsdelivr.net/gh/william-ordotype/ordotype-scripts@main/paiement/loader.js"></script>
+```
+
+### Tests
+
+`test/paiement-ecran.js`, `test/paiement-aiguillage.js`. `test/fixtures/paiement-composant.html` is a copy of the
+Webflow component: refresh it when the component changes.
+
+---
+
 ## Inscription Offre Speciale Page (`/inscription-offre-speciale/[item-slug]`)
 
 Special offer signup pages with CMS-driven pricing, coupons, and countdown timers.
@@ -1596,6 +1647,7 @@ Special offer signup pages with CMS-driven pricing, coupons, and countdown timer
 | `not-connected-handler.js` | Handles connected/not-connected view toggle |
 | `countdown.js` | Countdown timer with localStorage persistence |
 | `parrainage-gate.js` | Referral offer page (slug `3-mois-50-parrainage`): loaded instead of `countdown.js` and `shared/stripe-checkout.js`. Without an `?invitation=` code it shows an "invited colleagues only" screen; with one it keeps the code through signup, hides the native Memberstack button and sends `offer: parrainage-3m` + `promotionCode` to `create-checkout-session`, which validates the code server-side. The page carries no coupon. |
+| `paiement-integre.js` | Payment on ordotype.fr, on trial. Loaded instead of `shared/stripe-checkout.js` only on the slugs of `PAIEMENT_INTEGRE_SLUGS` **and** with `?paiement=integre` (SEPA) or `?paiement=carte` (SEPA and card) in the address. The offer button stores the offer in `sessionStorage['ordo-paiement-offre']` and opens `/paiement`. Without the parameter, or without a Stripe customer, the page keeps its usual flow |
 
 The loader also removes `signup-duree-offre`, `signup-mode-dexercice`, `signup-statut` and `signup-specialite`. These keys are set by `/inscription/<offer>` pages and copied to Memberstack by `/membership/mes-informations`, where the checkout of this offer returns: without the removal, a visitor who viewed an `/inscription` offer before taking this one would receive its values (see `test/offre-speciale-signup-keys.js`).
 
@@ -2295,6 +2347,9 @@ https://purge.jsdelivr.net/gh/william-ordotype/ordotype-scripts@main/signup-remp
 https://purge.jsdelivr.net/gh/william-ordotype/ordotype-scripts@main/signup-rempla-v2/loader.js
 https://purge.jsdelivr.net/gh/william-ordotype/ordotype-scripts@main/inscription-en-cours/auto-checkout.js
 https://purge.jsdelivr.net/gh/william-ordotype/ordotype-scripts@main/inscription-offre-speciale/loader.js
+https://purge.jsdelivr.net/gh/william-ordotype/ordotype-scripts@main/inscription-offre-speciale/paiement-integre.js
+https://purge.jsdelivr.net/gh/william-ordotype/ordotype-scripts@main/paiement/loader.js
+https://purge.jsdelivr.net/gh/william-ordotype/ordotype-scripts@main/paiement/paiement.js
 https://purge.jsdelivr.net/gh/william-ordotype/ordotype-scripts@main/pathology/styles.css
 https://purge.jsdelivr.net/gh/william-ordotype/ordotype-scripts@main/pathology/countdown.js
 https://purge.jsdelivr.net/gh/william-ordotype/ordotype-scripts@main/pathology/member-redirects.js
