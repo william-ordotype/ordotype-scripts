@@ -45,8 +45,8 @@
     var box = el('div', 'inscription_form');
     box.setAttribute('data-ordo-payment-return', '');
     var head = el('div', 'inscr-p_head');
-    head.appendChild(el('h2', 'heading-h1-docs', 'Paiement bien reçu'));
-    head.appendChild(el('p', 'text-size-small text-color-base-600', 'Connectez-vous pour terminer votre inscription.'));
+    head.appendChild(el('h2', 'heading-h1-docs', 'Inscription bien enregistrée'));
+    head.appendChild(el('p', 'text-size-small text-color-base-600', 'Connectez-vous pour compléter vos informations.'));
     var button = el('a', 'button w-button', 'Se connecter');
     button.href = LOGIN_URL;
     // Un autre onglet a pu réécrire locat depuis l'arrivée sur cette page.

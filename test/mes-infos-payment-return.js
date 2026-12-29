@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * mes-informations/payment-return.js : au retour d'un paiement, un visiteur sans
- * session voit « Paiement bien reçu » et un bouton de connexion, à la place de la
+ * session voit « Inscription bien enregistrée » et un bouton de connexion, à la place de la
  * carte vide (Memberstack retire le formulaire de profil quand personne n'est
  * connecté). Un membre connecté, ou une ouverture hors paiement, ne voit rien de
  * nouveau.
@@ -89,8 +89,8 @@ const CAS = [
             [r.affiche, true, 'affiché'],
             [r.dansCarte, true, 'dans la carte'],
             [r.avantFormulaire, true, 'avant l’enveloppe du formulaire'],
-            [r.titre, 'Paiement bien reçu', 'titre'],
-            [r.phrase, 'Connectez-vous pour terminer votre inscription.', 'phrase'],
+            [r.titre, 'Inscription bien enregistrée', 'titre'],
+            [r.phrase, 'Connectez-vous pour compléter vos informations.', 'phrase'],
             [r.bouton, 'Se connecter', 'bouton'],
             [r.lien, '/membership/login-ms', 'lien'],
             [r.classes, 'inscription_form | inscr-p_head | button w-button', 'classes de la page'],
