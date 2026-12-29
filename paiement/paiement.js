@@ -331,9 +331,10 @@
           maximumFractionDigits: decimales
         }).format(unites / diviseur);
       },
+      // Espaces insécables : « 29 janvier 2027 » ne se coupe pas en fin de ligne.
       date: (instant) => new Intl.DateTimeFormat('fr-FR', {
         day: 'numeric', month: 'long', year: 'numeric', timeZone: FUSEAU
-      }).format(instant).replace(/^1 /, '1er '),
+      }).format(instant).replace(/^1 /, '1er ').replace(/ /g, '\u00a0'),
       mois: (instant) => new Intl.DateTimeFormat('fr-FR', { month: 'long', timeZone: FUSEAU }).format(instant)
     };
   }
@@ -469,18 +470,40 @@
 
   let auClic = null;
 
+  // Un bouton Webflow est un lien « # » avec role="button" : il n'a pas de `disabled`,
+  // et la barre d'espace ne le déclenche pas toute seule.
+  const inactif = (btn) => btn.getAttribute('aria-disabled') === 'true';
+
+  function activer(btn, actif) {
+    btn.setAttribute('aria-disabled', String(!actif));
+    btn.classList.toggle('is-disabled', !actif);
+  }
+
+  function brancherBouton(nom, action) {
+    const btn = $(nom);
+    if (!btn) return;
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      if (!inactif(btn)) action(btn);
+    });
+    btn.addEventListener('keydown', (e) => {
+      if (e.key !== ' ') return;
+      e.preventDefault();
+      btn.click();
+    });
+  }
+
   function bouton(etat) {
     const btn = $('btn');
     const encours = etat === 'encours';
     montrer('btn-essai', etat === 'pret' && variante === 'essai');
     montrer('btn-payer', etat === 'pret' && variante === 'payer');
-    montrer('btn-roue', encours);
     montrer('btn-encours', encours);
     montrer('btn-reessayer', etat === 'erreur');
     montrer('securite', !encours);
     montrer('ne-pas-fermer', encours);
     if (!btn) return;
-    btn.disabled = encours;
+    activer(btn, !encours);
     if (encours) btn.setAttribute('aria-busy', 'true');
     else btn.removeAttribute('aria-busy');
   }
@@ -690,9 +713,7 @@
   }
 
   function brancherAide() {
-    const btn = $('aide-btn');
-    if (!btn) return;
-    btn.addEventListener('click', () => {
+    brancherBouton('aide-btn', (btn) => {
       const ouvrir = btn.getAttribute('aria-expanded') !== 'true';
       btn.setAttribute('aria-expanded', String(ouvrir));
       montrer('aide', ouvrir);
@@ -845,8 +866,7 @@
   modelesSurUneLigne(true);
   Object.keys(PLACES).forEach(reserverLaPlace);
   brancherAide();
-  const btn = $('btn');
-  if (btn) btn.addEventListener('click', () => { if (auClic) auClic(); });
+  brancherBouton('btn', () => { if (auClic) auClic(); });
 
   // Retour arrière du navigateur : l'écran revient figé, avec une session dépassée.
   window.addEventListener('pageshow', (e) => {

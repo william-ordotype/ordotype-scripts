@@ -1608,6 +1608,9 @@ from the Stripe session (nothing hard-coded).
   `{echeances}` `{date}` `{periode}` `{duree}` `{montant}` `{date_apres}` `{montant_apres}` `{message}`.
   A visible token that cannot be filled sends the member to Stripe's page instead of showing it.
 - `#paie-element-paiement`, `#paie-element-adresse`: where Stripe's fields go.
+- `btn` and `aide-btn` are native Webflow buttons, so links (`href="#"`) with `role="button"`. The script handles the click and
+  the space bar, and carries the inactive state with `aria-disabled` and the site's `is-disabled` class, not `disabled`.
+- Only native Webflow elements and the site's own classes. `paie_stripe` is the one class made for this page.
 
 The button text depends only on the amount due today: `btn-essai` at 0, `btn-payer` (with the amount) above.
 

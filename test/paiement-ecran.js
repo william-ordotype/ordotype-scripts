@@ -147,6 +147,7 @@ function texte(t, nom = 'ecran') {
   return normal(copie.textContent.replace(/([a-zà-ÿ.€])([A-ZÀ-Ý0-9])/g, '$1 $2'));
 }
 const etapes = (t) => Array.from(t.w.dataLayer || []).filter((e) => e.event === 'paiement_etape').map((e) => e.etape);
+const actif = (t) => $(t, 'btn').getAttribute('aria-disabled') === 'false' && !$(t, 'btn').classList.contains('is-disabled');
 const cliquer = async (t, nom = 'btn') => { $(t, nom).click(); await pause(); };
 
 const cas = [];
@@ -163,7 +164,7 @@ test('0 € aujourd\'hui : mois offert, remise limitée, « Démarrer la périod
   assert.strictEqual(texte(t, 'debit-plus-tard'), 'Rien n\'est débité avant le 29 janvier 2027. Premier prélèvement : 21 €.');
   assert.ok(!vu(t, 'debit-aujourdhui'));
   assert.strictEqual(texte(t, 'btn'), 'Démarrer la période d\'essai');
-  assert.strictEqual($(t, 'btn').disabled, false);
+  assert.ok(actif(t));
   assert.match(texte(t), /Je souscris pour mon activité professionnelle\./);
   assert.ok(!vu(t, 'attente') && !vu(t, 'erreur'));
   assert.deepStrictEqual(t.erreurs, []);
@@ -262,13 +263,29 @@ test('parcours réussi : étapes mesurées, page de retour, aucune donnée perso
   assert.strictEqual(t.confirmations, 1, 'un second clic ne valide pas deux fois');
 });
 
+test('le bouton Webflow est un lien : Espace le déclenche, l\'adresse ne change pas, inactif il ne fait rien', async () => {
+  const t = await ouvrir();
+  const btn = $(t, 'btn');
+  const avant = t.w.location.href;
+  btn.setAttribute('aria-disabled', 'true');
+  await cliquer(t);
+  assert.strictEqual(t.confirmations, 0);
+  btn.setAttribute('aria-disabled', 'false');
+  const espace = new t.w.KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+  btn.dispatchEvent(espace);
+  await pause();
+  assert.ok(espace.defaultPrevented);
+  assert.strictEqual(t.confirmations, 1);
+  assert.strictEqual(t.w.location.href, avant);
+});
+
 test('pendant l\'enregistrement : bouton bloqué, « Ne fermez pas cette page. »', async () => {
   let finir;
   const t = await ouvrir({ confirmation: () => new Promise((r) => { finir = r; }) });
   await cliquer(t);
-  assert.strictEqual($(t, 'btn').disabled, true);
+  assert.ok(!actif(t));
   assert.strictEqual(texte(t, 'btn'), 'Enregistrement en cours…');
-  assert.ok(vu(t, 'ne-pas-fermer') && !vu(t, 'securite') && vu(t, 'btn-roue'));
+  assert.ok(vu(t, 'ne-pas-fermer') && !vu(t, 'securite'));
   finir({ type: 'success' });
   await pause();
   assert.strictEqual(t.departs.length, 1);
@@ -294,7 +311,7 @@ test('champ incomplet : Stripe l\'écrit sous le champ, rien n\'est validé, le 
   assert.strictEqual(t.confirmations, 0);
   assert.ok(!vu(t, 'erreur'));
   assert.strictEqual(texte(t, 'btn'), 'Démarrer la période d\'essai');
-  assert.strictEqual($(t, 'btn').disabled, false);
+  assert.ok(actif(t));
 });
 
 test('refus : message de Stripe, « Réessayer », puis réussite', async () => {
