@@ -62,7 +62,7 @@
     const PARRAINAGE_SCRIPT = 'inscription-offre-speciale/parrainage-gate.js';
 
     // Paiement sur Ordotype, à l'essai : page de la liste ET paramètre dans l'adresse.
-    // Le bouton ouvre alors /paiement au lieu de la page de paiement de Stripe.
+    // Le bouton ouvre alors /souscription au lieu de la page de paiement de Stripe.
     const PAIEMENT_INTEGRE_SLUGS = ['offre-le-club-homedoc'];
     const PAIEMENT_INTEGRE_SCRIPT = 'inscription-offre-speciale/paiement-integre.js';
     const IS_PAIEMENT_INTEGRE = !IS_WINBACK && !IS_PARRAINAGE

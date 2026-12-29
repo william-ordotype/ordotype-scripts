@@ -1,7 +1,7 @@
 /**
  * Ordotype Paiement - Écran de paiement sur ordotype.fr
  *
- * Page Webflow /paiement, composant « Paiement ». Les textes et la mise en page se
+ * Page Webflow /souscription, composant « Paiement ». Les textes et la mise en page se
  * modifient dans Webflow ; ce script lit la session Stripe, remplit les montants et
  * les dates, choisit la variante à montrer et place les champs de Stripe (Checkout
  * Sessions, ui_mode custom).

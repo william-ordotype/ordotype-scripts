@@ -1,6 +1,6 @@
 /**
  * Ordotype Paiement - Loader
- * Charge l'écran de paiement de la page /paiement.
+ * Charge l'écran de paiement de la page /souscription.
  *
  * Usage in Webflow (code de fin de page) :
  * <script defer src="https://cdn.jsdelivr.net/gh/william-ordotype/ordotype-scripts@main/paiement/loader.js"></script>

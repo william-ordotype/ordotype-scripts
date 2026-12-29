@@ -5,7 +5,7 @@
  * pages à l'essai et avec `?paiement=integre` (ou `carte`) dans l'adresse. Sans ce
  * paramètre, la page garde son parcours habituel.
  *
- * Le bouton de l'offre dépose l'offre dans sessionStorage puis ouvre /paiement, où
+ * Le bouton de l'offre dépose l'offre dans sessionStorage puis ouvre /souscription, où
  * paiement/paiement.js demande la session Stripe et affiche le formulaire. Rien de
  * secret ne passe par ce dépôt, et le serveur refait tous ses contrôles.
  *
@@ -15,7 +15,7 @@
  * Required DOM elements (gabarit d'offre) :
  * - #signup-rempla-from-decouverte - bouton Memberstack natif, masqué ici
  * - #signup-rempla-stripe-customer - bouton de l'offre
- * - .inscr-p_title - nom de l'offre, repris en tête de /paiement
+ * - .inscr-p_title - nom de l'offre, repris en tête de /souscription
  *
  * ES2019 max (cf. eslint.config.js).
  */
@@ -24,7 +24,7 @@
 
     var PREFIX = '[PaiementIntegre]';
     var BASE = 'https://cdn.jsdelivr.net/gh/william-ordotype/ordotype-scripts@main';
-    var PAGE_PAIEMENT = '/paiement';
+    var PAGE_PAIEMENT = '/souscription';
     var STORAGE_KEY = 'ordo-paiement-offre';
     var STRIPE_JS = 'https://js.stripe.com/clover/stripe.js';
     var REDIRECT_LABEL = 'Patientez…';

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Paiement sur Ordotype, à l'essai : seules les pages prévues, avec le paramètre dans
- * l'adresse, envoient vers /paiement. Partout ailleurs, rien ne change.
+ * l'adresse, envoient vers /souscription. Partout ailleurs, rien ne change.
  *
  * Usage : node test/paiement-aiguillage.js
  */
@@ -96,7 +96,7 @@ test('sans le paramètre, valeur inconnue ou autre offre : parcours habituel', a
   }
 });
 
-test('le bouton de l\'offre dépose l\'offre et ouvre /paiement', async () => {
+test('le bouton de l\'offre dépose l\'offre et ouvre /souscription', async () => {
   const t = page({ query: '?paiement=integre' });
   t.w.eval(AIGUILLAGE);
   await tick();
@@ -106,7 +106,7 @@ test('le bouton de l\'offre dépose l\'offre et ouvre /paiement', async () => {
   assert.ok(!btn.classList.contains('hidden'));
   t.w.sessionStorage.removeItem(CLE);
   btn.dispatchEvent(new t.w.MouseEvent('click', { bubbles: true, cancelable: true }));
-  assert.deepStrictEqual(t.departs, ['/paiement']);
+  assert.deepStrictEqual(t.departs, ['/souscription']);
   assert.strictEqual(btn.textContent, 'Patientez…');
   assert.strictEqual(t.w.sessionStorage.getItem(CLE), JSON.stringify({
     v: 1, mode: 'integre', nom: 'Le Club Test', option: 'offre-speciale', priceId: 'price_test', couponId: 'coupon_test',
@@ -142,9 +142,9 @@ test('membre sans client Stripe, sans bouton ou sans prix : parcours habituel ch
   }
 });
 
-const PAIEMENT = { url: 'https://www.ordotype.fr/paiement', html: '<!doctype html><html><head></head><body></body></html>' };
+const PAIEMENT = { url: 'https://www.ordotype.fr/souscription', html: '<!doctype html><html><head></head><body></body></html>' };
 
-test('/paiement : scripts chargés dans l\'ordre, aucun départ', async () => {
+test('/souscription : scripts chargés dans l\'ordre, aucun départ', async () => {
   const t = page(PAIEMENT);
   t.w.eval(PAIEMENT_LOADER);
   await tick(40);
@@ -152,7 +152,7 @@ test('/paiement : scripts chargés dans l\'ordre, aucun départ', async () => {
   assert.deepStrictEqual(t.departs, []);
 });
 
-test('/paiement : écran introuvable, retour à la page de l\'offre, sinon aux offres', async () => {
+test('/souscription : écran introuvable, retour à la page de l\'offre, sinon aux offres', async () => {
   const echoue = (src) => /paiement\/paiement\.js$/.test(src);
   for (const [stocke, attendu] of [
     [JSON.stringify({ page: '/inscription-offre-speciale/x' }), '/inscription-offre-speciale/x'],
@@ -167,7 +167,7 @@ test('/paiement : écran introuvable, retour à la page de l\'offre, sinon aux o
   }
 });
 
-test('/paiement : un script annexe en panne ne ferme pas l\'écran', async () => {
+test('/souscription : un script annexe en panne ne ferme pas l\'écran', async () => {
   const t = page(Object.assign({ echoue: (src) => /error-reporter/.test(src) }, PAIEMENT));
   t.w.eval(PAIEMENT_LOADER);
   await tick(40);

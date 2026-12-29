@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Écran de paiement (/paiement) : montants et dates lus dans la session, bon bouton,
+ * Écran de paiement (/souscription) : montants et dates lus dans la session, bon bouton,
  * repli sur la page de Stripe, erreurs, mesure sans donnée personnelle.
  *
  * Stripe, le serveur et l'horloge sont simulés ; le balisage est celui du composant
@@ -66,7 +66,7 @@ async function ouvrir({
   const virtualConsole = new VirtualConsole();
   virtualConsole.on('jsdomError', (e) => erreurs.push(e.message));
   const dom = new JSDOM(`<!doctype html><html><head></head><body>${COMPOSANT}</body></html>`, {
-    url: 'https://www.ordotype.fr/paiement', runScripts: 'outside-only', virtualConsole
+    url: 'https://www.ordotype.fr/souscription', runScripts: 'outside-only', virtualConsole
   });
   const w = dom.window;
   const t = { w, erreurs, departs: [], recharges: 0, demandes: [], rapports: [], paniers: [], ecouteurs: {}, elements: {}, confirmations: 0, session: donnees, stripeDemande: 0 };

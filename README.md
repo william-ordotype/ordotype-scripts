@@ -99,7 +99,7 @@ ordotype-scripts/
 ├── inscription-offre-speciale/  # Special offer signup pages
 │   ├── loader.js
 │   ├── not-connected-handler.js
-│   ├── paiement-integre.js  # Trial: the offer button opens /paiement
+│   ├── paiement-integre.js  # Trial: the offer button opens /souscription
 │   └── countdown.js
 ├── paiement/              # Payment page on ordotype.fr (Stripe Checkout Sessions, ui_mode custom)
 │   ├── loader.js
@@ -1588,7 +1588,7 @@ window.INSCRIPTION_CONFIG = {
 
 ---
 
-## Paiement Page (`/paiement`)
+## Paiement Page (`/souscription`)
 
 Payment page on ordotype.fr. Texts and layout belong to the Webflow component "Paiement"; Stripe draws the
 payment fields, the billing address and the SEPA mandate; `paiement.js` fills in amounts and dates, all read
@@ -1650,7 +1650,7 @@ Special offer signup pages with CMS-driven pricing, coupons, and countdown timer
 | `not-connected-handler.js` | Handles connected/not-connected view toggle |
 | `countdown.js` | Countdown timer with localStorage persistence |
 | `parrainage-gate.js` | Referral offer page (slug `3-mois-50-parrainage`): loaded instead of `countdown.js` and `shared/stripe-checkout.js`. Without an `?invitation=` code it shows an "invited colleagues only" screen; with one it keeps the code through signup, hides the native Memberstack button and sends `offer: parrainage-3m` + `promotionCode` to `create-checkout-session`, which validates the code server-side. The page carries no coupon. |
-| `paiement-integre.js` | Payment on ordotype.fr, on trial. Loaded instead of `shared/stripe-checkout.js` only on the slugs of `PAIEMENT_INTEGRE_SLUGS` **and** with `?paiement=integre` (SEPA) or `?paiement=carte` (SEPA and card) in the address. The offer button stores the offer in `sessionStorage['ordo-paiement-offre']` and opens `/paiement`. Without the parameter, or without a Stripe customer, the page keeps its usual flow |
+| `paiement-integre.js` | Payment on ordotype.fr, on trial. Loaded instead of `shared/stripe-checkout.js` only on the slugs of `PAIEMENT_INTEGRE_SLUGS` **and** with `?paiement=integre` (SEPA) or `?paiement=carte` (SEPA and card) in the address. The offer button stores the offer in `sessionStorage['ordo-paiement-offre']` and opens `/souscription`. Without the parameter, or without a Stripe customer, the page keeps its usual flow |
 
 The loader also removes `signup-duree-offre`, `signup-mode-dexercice`, `signup-statut` and `signup-specialite`. These keys are set by `/inscription/<offer>` pages and copied to Memberstack by `/membership/mes-informations`, where the checkout of this offer returns: without the removal, a visitor who viewed an `/inscription` offer before taking this one would receive its values (see `test/offre-speciale-signup-keys.js`).
 
