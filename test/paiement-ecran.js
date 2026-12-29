@@ -61,7 +61,8 @@ const pause = (ms = 15) => new Promise((r) => setTimeout(r, ms));
 async function ouvrir({
   offre = OFFRE, donnees = session(), maintenant = '2026-12-29T10:00:00Z', client = 'cus_test',
   stripeJs = 'ok', stripeLent = 0, attente = 40, repond = (corps) => (corps.integre ? INTEGREE() : HEBERGEE()),
-  validation = () => ({ type: 'success' }), confirmation = () => ({ type: 'success' }), champs = 'ready', loadActions = null
+  validation = () => ({ type: 'success' }), confirmation = () => ({ type: 'success' }), champs = 'ready', loadActions = null,
+  champsPage = false, compte = () => ({ paymentMethod: { id: 'pm_test' } }), adresse = () => ({ type: 'success' }), membre = {}
 } = {}) {
   const erreurs = [];
   const virtualConsole = new VirtualConsole();
@@ -70,7 +71,9 @@ async function ouvrir({
     url: 'https://www.ordotype.fr/souscription', runScripts: 'outside-only', virtualConsole
   });
   const w = dom.window;
-  const t = { w, erreurs, departs: [], recharges: 0, demandes: [], rapports: [], paniers: [], ecouteurs: {}, elements: {}, confirmations: 0, session: donnees, stripeDemande: 0, poses: [] };
+  // Sans nos champs : la page d'avant, et l'écran de la carte.
+  if (!champsPage) w.document.querySelectorAll('[data-paie^="champs-"], [data-paie="mandat"]').forEach((el) => el.remove());
+  const t = { w, erreurs, departs: [], recharges: 0, demandes: [], rapports: [], paniers: [], ecouteurs: {}, elements: {}, confirmations: 0, session: donnees, stripeDemande: 0, poses: [], comptes: [], adresses: [] };
 
   w.eval(`(() => { const D = Date, T = ${Date.parse(maintenant)};
     window.Date = class extends D { constructor(...a) { if (a.length) super(...a); else super(T); } static now() { return T + (D.now() - ${Date.now()}); } }; })()`);
@@ -78,7 +81,7 @@ async function ouvrir({
   w.__partir = (url) => t.departs.push(String(url));
   w.__recharger = () => { t.recharges += 1; };
   if (offre) w.sessionStorage.setItem('ordo-paiement-offre', typeof offre === 'string' ? offre : JSON.stringify(offre));
-  w.OrdoMemberstack = { stripeCustomerId: client, memberId: 'mem_test', email: 'membre@example.org', waitFor: () => Promise.resolve({ stripeCustomerId: client }) };
+  w.OrdoMemberstack = { stripeCustomerId: client, memberId: 'mem_test', email: 'membre@example.org', customFields: membre, waitFor: () => Promise.resolve({ stripeCustomerId: client }) };
   w.$memberstackDom = { getMemberCookie: () => 'jeton-du-membre' };
   w.OrdoErrorReporter = {
     report: (c, e) => t.rapports.push(c + ' ' + e.name + ' ' + e.message),
@@ -106,15 +109,29 @@ async function ouvrir({
     t.elements[nom] = el;
     return el;
   };
+  // Champ IBAN seul : prêt sans attendre la session, et muet sur ce qu'il contient.
+  const champIban = (options) => {
+    const el = { options, visees: 0, sur: {}, on: (evt, fn) => { el.sur[evt] = fn; }, focus: () => { el.visees += 1; }, destroy: () => { t.poses.push('iban retiré'); },
+      mount: (bloc) => {
+        assert.strictEqual(bloc.childNodes.length, 0, 'Stripe demande un bloc vide');
+        t.poses.push('iban ' + t.cle);
+        bloc.innerHTML = '<i data-champ="iban"></i>';
+        pause(0).then(() => (champs === 'ready' ? el.sur.ready() : champs === 'loaderror' && el.sur.loaderror({ error: { message: 'load failed' } })));
+      } };
+    t.iban = el;
+    return el;
+  };
   const Stripe = (cle, options) => {
     t.cle = cle;
     t.options = options;
-    return { initCheckout: (init) => {
+    return { elements: () => ({ create: (type, o) => { assert.strictEqual(type, 'iban'); return champIban(o); } }), createPaymentMethod: (o) => { t.comptes.push(o); return Promise.resolve().then(() => compte(t)); }, initCheckout: (init) => {
       t.init = init;
       return {
-        loadActions: () => Promise.resolve(init.clientSecret).then(() => loadActions || { type: 'success', actions: {
+        // Comme chez Stripe : la session lue est annoncée avant la réponse de loadActions.
+        loadActions: () => Promise.resolve(init.clientSecret).then(() => { if (!loadActions) t.ecouteurs.change(t.session); }).then(() => loadActions || { type: 'success', actions: {
           getSession: () => t.session,
           validateElements: () => Promise.resolve(validation(t)),
+          updateBillingAddress: (o) => { t.adresses.push(o); return Promise.resolve().then(() => adresse(t)); },
           confirm: (o) => { t.confirmations += 1; t.optionsConfirm = o; return Promise.resolve().then(() => confirmation(t)); }
         } }),
         on: (evt, fn) => { t.ecouteurs[evt] = fn; },
@@ -524,6 +541,225 @@ test('« Retour à l\'offre » et aide « Où trouver mon IBAN ? »', async () =
   assert.strictEqual($(t, 'aide-btn').getAttribute('aria-expanded'), 'true');
   await cliquer(t, 'aide-btn');
   assert.ok(!vu(t, 'aide'));
+});
+
+// --- Champs de la page (IBAN et adresse) ---
+
+// Ce que Stripe dit de son champ IBAN : jamais son contenu.
+const IBAN = { vide: { empty: true, complete: false }, faux: { empty: false, complete: false }, bon: { empty: false, complete: true } };
+const HOMEDOC = Object.assign({}, OFFRE, { priceId: 'price_1R2CIyKEPftl7d7iPflK6YQN', couponId: 'xmqd2shA' });
+const champ = (t, nom) => $(t, 'champ-' + nom);
+function saisir(t, nom, valeur) {
+  if (nom === 'iban') return t.iban.sur.change(IBAN[valeur]);
+  const el = champ(t, nom);
+  el.focus();
+  el.value = valeur;
+  el.dispatchEvent(new t.w.Event(nom === 'pays' ? 'change' : 'input', { bubbles: true }));
+}
+function remplir(t, valeurs = {}) {
+  const tout = Object.assign({ iban: 'bon', nom: 'Camille Test', rue: '1 rue de la Paix', cp: '75002', ville: 'Paris' }, valeurs);
+  Object.keys(tout).filter((nom) => tout[nom] !== undefined).forEach((nom) => saisir(t, nom, tout[nom]));
+}
+
+test('champs de la page : affichés avant Stripe.js, montants connus d\'avance, bouton encore inactif', async () => {
+  const t = await ouvrir({ champsPage: true, offre: HOMEDOC, stripeLent: 150, attente: 20, membre: { prnom: 'Camille', nom: 'Test' } });
+  assert.ok(vu(t, 'champs-iban') && vu(t, 'champs-adresse') && vu(t, 'mandat'));
+  assert.ok(!vu(t, 'attente') && !vu(t, 'vide-iban') && !vu(t, 'faux-iban'));
+  assert.match(texte(t, 'ligne-suite'), /29 janvier 2027 ?puis chaque mois, pendant 12 mois ?21 €/);
+  assert.strictEqual(texte(t, 'btn'), 'Démarrer la période d\'essai');
+  assert.ok(!actif(t));
+  assert.ok(champ(t, 'iban').querySelector('[data-paie-squelette]'), 'attente dans le cadre de l\'IBAN');
+  assert.strictEqual(champ(t, 'nom').value, 'Camille Test');
+  await cliquer(t);
+  assert.strictEqual(t.comptes.length, 0);
+  await pause(200);
+  assert.ok(actif(t));
+  assert.deepStrictEqual(t.poses, ['iban pk_test_x'], 'un seul champ de Stripe : l\'IBAN');
+  assert.ok(!champ(t, 'iban').querySelector('[data-paie-squelette]') && champ(t, 'iban').querySelector('[data-champ="iban"]'));
+  assert.deepStrictEqual(t.rapports.concat(t.erreurs), []);
+});
+
+test('liste des pays : France choisie, outre-mer en tête, noms en français, sans doublon', async () => {
+  const t = await ouvrir({ champsPage: true });
+  const pays = Array.from(champ(t, 'pays').options);
+  assert.strictEqual(champ(t, 'pays').value, 'FR');
+  assert.deepStrictEqual(pays.slice(0, 3).map((o) => o.text), ['France', 'Guadeloupe', 'Martinique']);
+  assert.ok(pays.length > 230 && new Set(pays.map((o) => o.value)).size === pays.length);
+  assert.ok(pays.every((o) => o.text && o.text !== o.value), 'chaque pays a un nom');
+});
+
+test('montants connus d\'avance : ceux de Stripe font foi, un écart est signalé', async () => {
+  const t = await ouvrir({ champsPage: true, offre: HOMEDOC, donnees: session({ plein: 3200, remise: 960 }) });
+  assert.match(texte(t, 'ligne-suite'), /22,40 €/);
+  assert.match(texte(t, 'ligne-apres'), /32 €/);
+  assert.strictEqual(t.rapports.length, 1);
+  assert.match(t.rapports[0], /^OrdoPaiement:montants MontantsDifferents/);
+  assert.ok(actif(t));
+});
+
+test('offre inconnue du script : squelettes, puis les montants de Stripe, sans alerte', async () => {
+  const t = await ouvrir({ champsPage: true, stripeLent: 80, attente: 20 });
+  assert.ok(vu(t, 'champs-iban'));
+  assert.ok(!/\{|[1-9]\d* €/.test(texte(t)), texte(t));
+  await pause(120);
+  assert.match(texte(t, 'ligne-suite'), /21 €/);
+  assert.deepStrictEqual(t.rapports, []);
+});
+
+test('champs de la page : compte, adresse, puis validation, dans cet ordre', async () => {
+  const t = await ouvrir({ champsPage: true, offre: HOMEDOC });
+  t.session.email = 'membre@example.org';
+  remplir(t);
+  await cliquer(t);
+  const adresse = { line1: '1 rue de la Paix', postal_code: '75002', city: 'Paris', country: 'FR' };
+  assert.strictEqual(t.comptes[0].sepa_debit, t.iban, 'le champ de Stripe, jamais un IBAN');
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(t.comptes.map((c) => Object.assign({}, c, { sepa_debit: null })))), [{
+    type: 'sepa_debit', sepa_debit: null,
+    billing_details: { name: 'Camille Test', email: 'membre@example.org', address: adresse }
+  }]);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(t.adresses)), [{ name: 'Camille Test', address: adresse }]);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(t.optionsConfirm)), { redirect: 'if_required', paymentMethod: 'pm_test' });
+  assert.strictEqual(t.departs.length, 1);
+  assert.match(t.departs[0], /ordo_checkout=cs_test_a1b2/);
+  assert.deepStrictEqual(etapes(t).filter((e, i, l) => l.indexOf(e) === i), ['formulaire_affiche', 'iban_commence', 'iban_complet', 'bouton_clique', 'reussite']);
+  // Ni le nom, ni l'adresse dans les mesures ou les rapports.
+  const mesures = JSON.stringify(Array.from(t.w.dataLayer)) + t.rapports.join();
+  assert.ok(!/Camille|Paix|75002/i.test(mesures), mesures);
+});
+
+test('champs vides : un message par champ, le premier est montré, rien ne part', async () => {
+  const t = await ouvrir({ champsPage: true });
+  await cliquer(t);
+  ['iban', 'nom', 'rue', 'cp', 'ville'].forEach((nom) => {
+    assert.ok(vu(t, 'vide-' + nom), nom);
+    assert.strictEqual(champ(t, nom).getAttribute('aria-invalid'), 'true');
+    assert.strictEqual(t.w.document.getElementById(champ(t, nom).getAttribute('aria-describedby')), $(t, 'vide-' + nom));
+  });
+  assert.ok(!vu(t, 'faux-iban') && !vu(t, 'erreur'));
+  assert.strictEqual(t.iban.visees, 1);
+  assert.deepStrictEqual([t.comptes.length, t.adresses.length, t.confirmations], [0, 0, 0]);
+  assert.ok(actif(t));
+  remplir(t);
+  assert.ok(!vu(t, 'vide-iban') && !vu(t, 'vide-ville') && !champ(t, 'iban').hasAttribute('aria-invalid'));
+});
+
+test('IBAN incomplet ou faux : signalé en quittant le champ, rien ne part', async () => {
+  const t = await ouvrir({ champsPage: true });
+  t.iban.sur.focus();
+  t.iban.sur.blur();
+  assert.ok(!vu(t, 'vide-iban') && !vu(t, 'faux-iban'), 'champ quitté vide : rien');
+  remplir(t, { iban: 'faux' });
+  assert.ok(!vu(t, 'faux-iban'), 'pas pendant la frappe');
+  t.iban.sur.blur();
+  assert.ok(vu(t, 'faux-iban') && !vu(t, 'vide-iban'));
+  await cliquer(t);
+  assert.strictEqual(t.comptes.length, 0);
+  saisir(t, 'iban', 'bon');
+  t.iban.sur.blur();
+  assert.ok(!vu(t, 'faux-iban') && !champ(t, 'iban').hasAttribute('aria-invalid'));
+});
+
+test('cadre de l\'IBAN : l\'étiquette et les bords mènent au champ de Stripe', async () => {
+  const t = await ouvrir({ champsPage: true });
+  champ(t, 'iban').click();
+  champ(t, 'iban').parentNode.querySelector('label').click();
+  assert.strictEqual(t.iban.visees, 2);
+  t.iban.sur.focus();
+  t.iban.sur.blur();
+  saisir(t, 'iban', 'vide');
+  await cliquer(t);
+  assert.ok(vu(t, 'vide-iban'));
+  t.iban.sur.blur();
+  assert.ok(vu(t, 'vide-iban'), 'le message reste après avoir quitté le champ');
+});
+
+test('champ IBAN qui ne se charge pas : page de Stripe à la place', async () => {
+  const t = await ouvrir({ champsPage: true, champs: 'loaderror' });
+  assert.deepStrictEqual(t.departs, ['https://checkout.stripe.com/c/pay/cs_test_repli']);
+  assert.match(t.rapports[0], /^OrdoPaiement:formulaire ElementsLoadError/);
+  assert.deepStrictEqual(t.poses, ['iban pk_test_x', 'iban retiré']);
+});
+
+test('clé différente de celle du serveur : le champ IBAN est reposé avec la bonne', async () => {
+  const t = await ouvrir({ champsPage: true, repond: () => reponse(200, { sessionId: 'cs_test_a1b2', clientSecret: SECRET, publishableKey: 'pk_test_y' }), attente: 60 });
+  assert.deepStrictEqual(t.poses, ['iban pk_test_x', 'iban retiré', 'iban pk_test_y']);
+  assert.strictEqual(champ(t, 'iban').querySelectorAll('[data-champ="iban"]').length, 1);
+  assert.ok(actif(t));
+});
+
+test('IBAN refusé par Stripe : message sous le champ ; autre refus : message de Stripe', async () => {
+  let t = await ouvrir({ champsPage: true, compte: () => ({ error: { type: 'validation_error', code: 'invalid_iban', message: 'x' } }) });
+  remplir(t);
+  await cliquer(t);
+  assert.ok(vu(t, 'faux-iban') && !vu(t, 'erreur') && actif(t));
+  assert.strictEqual(t.adresses.length + t.confirmations, 0);
+  t = await ouvrir({ champsPage: true, adresse: () => ({ type: 'error', error: { message: 'Adresse refusée.' } }) });
+  remplir(t);
+  await cliquer(t);
+  assert.match(texte(t, 'erreur'), /Adresse refusée\. Rien n'a été débité\./);
+  assert.strictEqual(t.confirmations, 0);
+});
+
+test('réseau coupé pendant l\'enregistrement : message clair, « Réessayer » garde la saisie', async () => {
+  let panne = true;
+  const t = await ouvrir({ champsPage: true, compte: () => (panne ? { error: { type: 'api_connection_error', message: 'x' } } : { paymentMethod: { id: 'pm_2' } }) });
+  remplir(t);
+  await cliquer(t);
+  assert.ok(vu(t, 'erreur-reseau') && !vu(t, 'erreur-refus'));
+  assert.strictEqual(texte(t, 'btn'), 'Réessayer');
+  assert.strictEqual(champ(t, 'rue').value, '1 rue de la Paix');
+  panne = false;
+  await cliquer(t);
+  assert.strictEqual(t.optionsConfirm.paymentMethod, 'pm_2');
+  assert.strictEqual(t.departs.length, 1);
+});
+
+test('montant changé par l\'adresse : relu par le membre avant de valider', async () => {
+  const t = await ouvrir({ champsPage: true, offre: HOMEDOC, adresse: (x) => { x.session = session({ plein: 3600, remise: 1080 }); return { type: 'success' }; } });
+  remplir(t);
+  await cliquer(t);
+  assert.strictEqual(t.confirmations, 0);
+  assert.match(texte(t, 'erreur'), /Le montant a changé avec votre adresse\./);
+  assert.match(texte(t, 'ligne-suite'), /25,20 €/);
+  assert.ok(actif(t));
+  await cliquer(t);
+  assert.strictEqual(t.confirmations, 1);
+});
+
+test('Entrée valide, le formulaire Webflow ne s\'envoie pas, la frappe ne sort pas des champs', async () => {
+  const t = await ouvrir({ champsPage: true });
+  const recus = [];
+  ['input', 'change', 'keydown', 'paste', 'submit'].forEach((type) => t.w.document.addEventListener(type, () => recus.push(type)));
+  remplir(t);
+  champ(t, 'ville').dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  await pause();
+  assert.strictEqual(t.confirmations, 1);
+  const envoi = new t.w.Event('submit', { bubbles: true, cancelable: true });
+  t.w.document.getElementById('paie-form-iban').dispatchEvent(envoi);
+  assert.ok(envoi.defaultPrevented);
+  assert.strictEqual(t.confirmations, 1);
+  assert.deepStrictEqual(recus, []);
+  assert.strictEqual(t.w.document.querySelectorAll('[data-paie^="champ-"][name], [data-paie^="champ-"][data-name]').length, 0);
+});
+
+test('clics répétés : un seul compte, une seule validation', async () => {
+  const t = await ouvrir({ champsPage: true });
+  remplir(t);
+  $(t, 'btn').click(); $(t, 'btn').click(); $(t, 'btn').click();
+  await pause();
+  assert.deepStrictEqual([t.comptes.length, t.confirmations, t.departs.length], [1, 1, 1]);
+});
+
+test('carte, ou page de Stripe à la place : nos champs restent cachés, ou sont vidés', async () => {
+  let t = await ouvrir({ champsPage: true, offre: Object.assign({}, OFFRE, { mode: 'carte', paymentMethods: ['card'] }) });
+  assert.ok(!vu(t, 'champs-iban') && !vu(t, 'champs-adresse') && !vu(t, 'mandat'));
+  assert.deepStrictEqual(t.poses.map((p) => p.split(' ')[0]).sort(), ['adresse', 'paiement']);
+  t = await ouvrir({ champsPage: true, stripeLent: 60, stripeJs: 'bloqué', attente: 20 });
+  remplir(t, { iban: undefined });
+  await pause(100);
+  assert.deepStrictEqual(t.departs, ['https://checkout.stripe.com/c/pay/cs_test_repli']);
+  assert.ok(!vu(t, 'champs-iban') && !vu(t, 'mandat') && vu(t, 'attente-repli'));
+  assert.strictEqual(champ(t, 'nom').value + champ(t, 'rue').value, '');
 });
 
 (async () => {
