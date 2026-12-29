@@ -19,6 +19,13 @@
  *                            {echeances} {date} {periode} {duree} {montant}
  *                            {date_apres} {montant_apres} {message}
  * - #paie-element-paiement, #paie-element-adresse   emplacements des champs de Stripe
+ * - [data-paie="champs-iban"], [data-paie="champs-adresse"], [data-paie="mandat"]
+ *                            champs de la page, masqués dans Webflow. S'ils sont là et que
+ *                            le paiement se fait par prélèvement seul, ils remplacent le
+ *                            formulaire de Stripe : [data-paie="champ-nom|rue|cp|ville|pays"],
+ *                            messages [data-paie="vide-…"] et [data-paie="faux-iban"].
+ *                            [data-paie="champ-iban"] est un cadre vide : Stripe y pose son
+ *                            propre champ, la page ne voit jamais l'IBAN.
  *
  * Ne jamais écrire le secret de la session, l'IBAN ou le nom du titulaire dans une
  * adresse, un journal, une alerte ou une mesure.
@@ -98,6 +105,14 @@
 
   function visible(el) {
     return !el.closest('[hidden]');
+  }
+
+  // Montants et dates lisibles à l'écran, pour repérer un changement.
+  function montantsAffiches() {
+    return modeles
+      .filter(({ el, texte }) => texte.indexOf('{message}') === -1 && !el.closest('[data-paie="btn"]') && visible(el))
+      .map(({ el }) => el.textContent)
+      .join(' | ');
   }
 
   // Un montant ou une date manquants ne doivent jamais s'afficher sous forme de jeton.
@@ -204,6 +219,8 @@
   // --- Mesure et alertes ---
 
   let offre = null;
+  // Champs de la page, et seulement l'IBAN chez Stripe, à la place de son formulaire complet.
+  let maison = false;
 
   function track(payload) {
     try {
@@ -236,8 +253,9 @@
     try {
       const reporter = window.OrdoErrorReporter;
       if (!reporter) return;
-      // Un message de Stripe peut citer le secret de la session : il est retiré.
-      const e = new Error(String((err && err.message) || err).replace(/cs_(live|test)_[\w%-]+/g, 'cs_…'));
+      // Un message de Stripe peut citer le secret de la session ou la saisie : retirés.
+      const e = new Error(String((err && err.message) || err).replace(/cs_(live|test)_[\w%-]+/g, 'cs_…')
+        .replace(/\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,30}/gi, 'IBAN…'));
       e.name = (err && err.name) || 'Error';
       if (reseau && typeof reporter.reportNetwork === 'function') reporter.reportNetwork('OrdoPaiement:' + contexte, e);
       else reporter.report('OrdoPaiement:' + contexte, e);
@@ -411,6 +429,48 @@
       etape('erreur', { type_erreur: 'chargement' });
       auClic = () => window.location.reload();
     }
+  }
+
+  // --- Montants connus d'avance ---
+
+  // Offres dont les montants ne changent pas d'un membre à l'autre : affichés dès l'arrivée,
+  // puis remplacés par ceux de la session. Le bouton attend toujours la session. À tenir à
+  // jour avec Stripe : un écart est corrigé à l'écran et signalé (« MontantsDifferents »).
+  const OFFRES_CONNUES = {
+    'price_1R2CIyKEPftl7d7iPflK6YQN|xmqd2shA': { plein: 3000, remise: 900, pourcent: 30, moisDeRemise: 13, moisOfferts: 1 }
+  };
+
+  // Même forme que la session de Stripe, pour passer par la même lecture.
+  function sessionConnue() {
+    const connue = OFFRES_CONNUES[offre.priceId + '|' + offre.couponId];
+    if (!connue) return null;
+    const somme = (unites) => ({ minorUnitsAmount: unites });
+    return {
+      currency: 'eur',
+      minorUnitsAmountDivisor: 100,
+      total: { total: somme(0) },
+      discountAmounts: [{ percentOff: connue.pourcent, recurring: { type: 'repeating', durationInMonths: connue.moisDeRemise } }],
+      recurring: {
+        interval: 'month',
+        intervalCount: 1,
+        dueNext: { subtotal: somme(connue.plein), discount: somme(connue.remise), total: somme(connue.plein - connue.remise) },
+        trial: { trialEnd: Math.floor(ajouterMois(new Date(), connue.moisOfferts).getTime() / 1000) }
+      }
+    };
+  }
+
+  function annoncer() {
+    const connue = sessionConnue();
+    if (!connue) return squelettesDesTextes();
+    try {
+      afficher(connue);
+    } catch (err) {
+      report('montants', err);
+      return squelettesDesTextes();
+    }
+    bouton('pret');
+    const btn = $('btn');
+    if (btn) activer(btn, false);
   }
 
   // --- Lecture de la session : montants, dates, variante ---
@@ -748,6 +808,10 @@
     Object.keys(PLACES).forEach(rendreLaPlace);
     retirerLeSqueletteDuFormulaire();
     retirerLesChamps();
+    if (maison) {
+      retirerLIban();
+      retirerNosChamps();
+    }
     montrer('groupe-adresse', false);
   }
 
@@ -758,8 +822,11 @@
   // quand on touche le bouton : sans ce défilement, rien ne semblerait se passer.
   function montrerLeChampACorriger() {
     const el = document.getElementById(paiementComplet ? 'paie-element-adresse' : 'paie-element-paiement');
-    if (!el) return;
-    const haut = el.parentNode.getBoundingClientRect().top;
+    if (el) ramenerALEcran(el.parentNode);
+  }
+
+  function ramenerALEcran(el) {
+    const haut = el.getBoundingClientRect().top;
     if (haut >= 0 && haut < window.innerHeight / 2) return;
     defilerJusqua(haut);
   }
@@ -813,24 +880,257 @@
     return Promise.race([champs, coupure]);
   }
 
+  let sessionLue = false;
+
   // Champs posés avant la réponse du serveur : `secret` est une promesse, Stripe charge
   // ses champs pendant ce temps et lit la session dès qu'elle arrive.
   function poserLeFormulaire(StripeJs, cle, secret) {
-    const checkout = StripeJs(cle, { locale: 'fr' }).initCheckout({
+    const stripe = StripeJs(cle, { locale: 'fr' });
+    // En premier : c'est le seul champ que le membre attend.
+    const iban = maison ? monterLIban(stripe) : null;
+    const checkout = stripe.initCheckout({
       clientSecret: secret,
       elementsOptions: { appearance: APPARENCE, fonts: POLICES, loader: 'auto' }
     });
+    // Stripe annonce aussi la première lecture de la session : `demarrer` s'en charge, pour
+    // la comparer aux montants connus d'avance.
     checkout.on('change', (session) => {
-      if (repliEnCours || terminee(session)) return;
+      if (!sessionLue || repliEnCours || terminee(session)) return;
       try {
         afficher(session);
       } catch (err) {
         report('session-change', err);
       }
     });
-    const champs = monterLesChamps(checkout);
+    const champs = iban || monterLesChamps(checkout);
     champs.catch(() => { /* lu plus tard, par attendreLesChamps */ });
-    return { checkout, champs };
+    return { stripe, checkout, champs };
+  }
+
+  // --- Champ IBAN de Stripe, seul ---
+
+  // L'IBAN se tape chez Stripe, dans son iframe : la page sait si le champ est vide ou complet,
+  // jamais ce qu'il contient. Le cadre, l'étiquette et les messages sont ceux de la page.
+  // Hauteur de ligne : l'intérieur du cadre (48 px, moins les marges et les bords).
+  const STYLE_IBAN = {
+    base: {
+      color: '#0c0e16', fontFamily: 'Inter, Arial, sans-serif', fontSize: '16px',
+      // Un IBAN français entier tient dans le champ sur un téléphone de 375 px ; l'exemple,
+      // tout en zéros, est plus large.
+      letterSpacing: '-0.025em', lineHeight: '30px',
+      '::placeholder': { color: '#6d6e73', letterSpacing: '-0.05em' }
+    },
+    invalid: { color: '#0c0e16' }
+  };
+  const IBAN_VIDE = { empty: true, complete: false };
+  let champIban = null;
+  let etatIban = IBAN_VIDE;
+
+  function viderLeCadre() {
+    const cadre = champ('iban');
+    cadre.textContent = '';
+    cadre.appendChild(barre('position:absolute;left:12px;top:50%;width:55%;height:16px;margin-top:-8px'));
+  }
+
+  function preparerLIban() {
+    const cadre = champ('iban');
+    viderLeCadre();
+    // L'étiquette et les bords du cadre ne font pas partie du champ de Stripe.
+    const etiquette = cadre.parentNode.querySelector('label');
+    [cadre, etiquette].forEach((el) => {
+      if (el) el.addEventListener('click', () => { if (champIban) champIban.focus(); });
+    });
+  }
+
+  function monterLIban(stripe) {
+    return new Promise((resolve, reject) => {
+      const cadre = champ('iban');
+      const element = stripe.elements({ locale: 'fr', fonts: POLICES }).create('iban', {
+        supportedCountries: ['SEPA'], placeholderCountry: 'FR', hideIcon: true, style: STYLE_IBAN
+      });
+      const bloc = document.createElement('div');
+      cadre.appendChild(bloc);
+      champIban = element;
+      let choisi = false;
+      const border = () => {
+        if (!cadre.hasAttribute('aria-invalid')) cadre.style.borderColor = choisi ? 'var(--_theme---border--accent)' : '';
+      };
+      element.on('ready', () => {
+        const attente = cadre.querySelector('[data-paie-squelette]');
+        if (attente) cadre.removeChild(attente);
+        resolve();
+      });
+      element.on('loaderror', (e) => {
+        reject(erreurNommee('ElementsLoadError', (e && e.error && e.error.message) || 'IBAN field failed to load'));
+      });
+      element.on('change', (e) => {
+        etatIban = e;
+        signalerLeChamp('iban', null);
+        border();
+        if (!e.empty) etape('iban_commence', { moyen: 'iban' });
+        if (e.complete) etape('iban_complet', { moyen: 'iban' });
+      });
+      element.on('focus', () => {
+        choisi = true;
+        border();
+      });
+      // En quittant le champ, seul un IBAN faux est signalé : un champ vide ne l'est qu'au clic.
+      element.on('blur', () => {
+        choisi = false;
+        border();
+        if (defautDuChamp('iban') === 'faux') signalerLeChamp('iban', 'faux');
+      });
+      element.mount(bloc);
+    });
+  }
+
+  function retirerLIban() {
+    if (!champIban) return;
+    champIban.destroy();
+    champIban = null;
+    etatIban = IBAN_VIDE;
+    viderLeCadre();
+  }
+
+  // --- Champs de la page : titulaire et adresse ---
+
+  // Ils s'affichent avec la page, sans attendre Stripe.js. L'IBAN n'en fait pas partie : il
+  // reste dans un champ de Stripe.
+  const CHAMPS = ['nom', 'rue', 'cp', 'ville', 'pays'];
+  const champ = (nom) => $('champ-' + nom);
+  const saisi = (nom) => champ(nom).value.trim();
+
+  // France et outre-mer d'abord, puis tous les pays acceptés par Stripe, par ordre alphabétique :
+  // un compte en euros peut appartenir à quelqu'un qui vit ailleurs.
+  const PAYS_DE_TETE = 'FR GP MQ GF RE YT PM BL MF NC PF WF MC'.split(' ');
+  const AUTRES_PAYS = ('AC AD AE AF AG AI AL AM AO AQ AR AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BM BN BO BQ BR BS BT BV '
+    + 'BW BY BZ CA CD CF CG CH CI CK CL CM CN CO CR CV CW CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FO GA GB '
+    + 'GD GE GG GH GI GL GM GN GQ GR GS GT GU GW GY HK HN HR HT HU ID IE IL IM IN IO IQ IS IT JE JM JO JP KE KG KH KI KM '
+    + 'KN KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MD ME MG MK ML MM MN MO MR MS MT MU MV MW MX MY MZ NA NE NG NI '
+    + 'NL NO NP NR NU NZ OM PA PE PG PH PK PL PN PR PS PT PY QA RO RS RU RW SA SB SC SE SG SH SI SJ SK SL SM SN SO SR SS '
+    + 'ST SV SX SZ TA TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG US UY UZ VA VC VE VG VN VU WS XK YE ZA ZM ZW').split(' ');
+
+  function champsDeLaPage() {
+    return !!$('champs-iban') && !!$('champs-adresse') && ['iban'].concat(CHAMPS).every((nom) => !!champ(nom))
+      && !!(window.Intl && Intl.DisplayNames);
+  }
+
+  // Webflow n'ouvre pas les choix d'une liste à ses outils : ils sont posés ici.
+  function remplirLesPays() {
+    const noms = new Intl.DisplayNames(['fr'], { type: 'region' });
+    const choix = (code) => new Option(noms.of(code), code);
+    const autres = AUTRES_PAYS.map(choix).sort((a, b) => a.text.localeCompare(b.text, 'fr'));
+    const liste = champ('pays');
+    liste.textContent = '';
+    PAYS_DE_TETE.map(choix).concat(autres).forEach((option) => liste.appendChild(option));
+    liste.value = 'FR';
+  }
+
+  // `defaut` : null, « vide » ou « faux ». Les messages sont écrits dans Webflow.
+  function signalerLeChamp(nom, defaut) {
+    const el = champ(nom);
+    ['vide', 'faux'].forEach((type) => montrer(type + '-' + nom, defaut === type));
+    const message = defaut && $(defaut + '-' + nom);
+    el.style.borderColor = defaut ? 'var(--_theme---text--error)' : '';
+    if (!defaut) {
+      el.removeAttribute('aria-invalid');
+      el.removeAttribute('aria-describedby');
+      return;
+    }
+    el.setAttribute('aria-invalid', 'true');
+    if (!message) return;
+    if (!message.id) message.id = 'paie-' + defaut + '-' + nom;
+    el.setAttribute('aria-describedby', message.id);
+  }
+
+  function defautDuChamp(nom) {
+    if (nom !== 'iban') return saisi(nom) ? null : 'vide';
+    return etatIban.empty ? 'vide' : etatIban.complete ? null : 'faux';
+  }
+
+  // Saisie complète, ou null : le premier champ à corriger est alors montré.
+  function lireLaSaisie() {
+    const fautifs = ['iban'].concat(CHAMPS).filter((nom) => {
+      const defaut = defautDuChamp(nom);
+      signalerLeChamp(nom, defaut);
+      return !!defaut;
+    });
+    if (fautifs.length) {
+      montrerNotreChamp(fautifs[0]);
+      return null;
+    }
+    return {
+      nom: saisi('nom'),
+      adresse: { line1: saisi('rue'), postal_code: saisi('cp'), city: saisi('ville'), country: saisi('pays') }
+    };
+  }
+
+  function montrerNotreChamp(nom) {
+    if (nom === 'iban') champIban.focus();
+    else champ(nom).focus({ preventScroll: true });
+    ramenerALEcran(champ(nom).parentNode);
+  }
+
+  // Ce qui est tapé ici ne va qu'à Stripe : les autres scripts de la page ne reçoivent pas la
+  // frappe, les enregistreurs d'écran la masquent, et le formulaire Webflow ne s'envoie
+  // jamais (sans noms de champs, un envoi serait vide). La touche Entrée, dans le champ de
+  // Stripe, demande cet envoi : elle vaut un clic sur le bouton.
+  function isoler(bloc) {
+    bloc.setAttribute('data-clarity-mask', 'true');
+    ['input', 'change', 'keydown', 'keypress', 'keyup', 'paste', 'submit'].forEach((type) => {
+      bloc.addEventListener(type, (e) => {
+        e.stopPropagation();
+        if (type !== 'submit') return;
+        e.preventDefault();
+        cliquerLeBouton();
+      });
+    });
+  }
+
+  function cliquerLeBouton() {
+    const btn = $('btn');
+    if (btn) btn.click();
+  }
+
+  function poserNosChamps() {
+    ['champs-iban', 'champs-adresse'].forEach((nom) => isoler($(nom)));
+    CHAMPS.forEach((nom) => {
+      const el = champ(nom);
+      el.removeAttribute('name');
+      el.removeAttribute('data-name');
+      const etiquette = el.parentNode.querySelector('label');
+      if (etiquette) etiquette.htmlFor = el.id;
+      el.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' || e.isComposing || nom === 'pays') return;
+        e.preventDefault();
+        cliquerLeBouton();
+      });
+      el.addEventListener('input', () => signalerLeChamp(nom, null));
+    });
+    remplirLesPays();
+    preparerLIban();
+
+    Object.keys(PLACES).forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.setAttribute('hidden', 'hidden');
+    });
+    ['champs-iban', 'champs-adresse', 'mandat'].forEach((nom) => montrer(nom, true));
+  }
+
+  // Le nom du membre est proposé ; le titulaire du compte peut être quelqu'un d'autre.
+  function proposerLeNom() {
+    const connus = (window.OrdoMemberstack && window.OrdoMemberstack.customFields) || {};
+    const el = champ('nom');
+    if (el.value || document.activeElement === el) return;
+    el.value = [connus.prnom, connus.nom].filter(Boolean).join(' ').trim();
+  }
+
+  // Page de Stripe à la place : la saisie est effacée, le message d'attente revient.
+  function retirerNosChamps() {
+    CHAMPS.forEach((nom) => { if (nom !== 'pays') champ(nom).value = ''; });
+    ['champs-iban', 'champs-adresse', 'mandat'].forEach((nom) => montrer(nom, false));
+    const el = document.getElementById('paie-element-paiement');
+    if (el) el.removeAttribute('hidden');
   }
 
   // --- Aide « Où trouver mon IBAN ? » ---
@@ -861,7 +1161,7 @@
 
   const terminee = (session) => !!(session && session.status && session.status.type === 'complete');
 
-  function preparerValidation(actions, sessionId) {
+  function preparerValidation(actions, sessionId, stripe) {
     let occupe = false;
     let finie = false;
 
@@ -884,6 +1184,22 @@
       etape('erreur', { type_erreur: type, code_erreur: code || 'aucun' });
     }
 
+    // Champs de la page : Stripe enregistre le compte, puis recalcule la taxe avec
+    // l'adresse. Si le montant change, le membre le lit avant de valider à nouveau.
+    async function enregistrerLeCompte(saisie, email) {
+      const cree = await stripe.createPaymentMethod({
+        type: 'sepa_debit',
+        sepa_debit: champIban,
+        billing_details: { name: saisie.nom, email: email || undefined, address: saisie.adresse }
+      });
+      if (cree.error) return cree;
+      const annonce = montantsAffiches();
+      const mise = await actions.updateBillingAddress({ name: saisie.nom, address: saisie.adresse });
+      if (mise && mise.type === 'error') return { error: mise.error || {} };
+      afficher(actions.getSession());
+      return { id: cree.paymentMethod.id, montantChange: annonce !== montantsAffiches() };
+    }
+
     async function valider() {
       if (occupe || finie) return;
       occupe = true;
@@ -896,19 +1212,40 @@
         // Session ouverte depuis trop longtemps : une neuve, avec la même offre.
         if (avant && avant.status && avant.status.type === 'expired') return window.location.reload();
 
-        // Champ vide ou IBAN incomplet : Stripe l'écrit sous le champ, rien à ajouter.
-        const controle = await actions.validateElements();
-        if (controle && (controle.type === 'error' || controle.error)) {
+        const aCorriger = (code) => {
           bouton('pret');
-          montrerLeChampACorriger();
-          etape('erreur', { type_erreur: 'champ', code_erreur: 'aucun' });
-          return;
+          etape('erreur', { type_erreur: 'champ', code_erreur: code || 'aucun' });
+        };
+        const options = { redirect: 'if_required' };
+        let resultat = null;
+        if (maison) {
+          const saisie = lireLaSaisie();
+          if (!saisie) return aCorriger();
+          const compte = await enregistrerLeCompte(saisie, avant && avant.email);
+          if (compte.montantChange) {
+            aCorriger('montant_change');
+            return afficherErreur('Le montant a changé avec votre adresse. Vérifiez-le, puis validez à nouveau.');
+          }
+          if (compte.error && /iban/.test(compte.error.code || '')) {
+            signalerLeChamp('iban', 'faux');
+            montrerNotreChamp('iban');
+            return aCorriger(compte.error.code);
+          }
+          if (compte.error) resultat = compte;
+          else options.paymentMethod = compte.id;
+        } else {
+          // Champ vide ou IBAN incomplet : Stripe l'écrit sous le champ, rien à ajouter.
+          const controle = await actions.validateElements();
+          if (controle && (controle.type === 'error' || controle.error)) {
+            montrerLeChampACorriger();
+            return aCorriger();
+          }
         }
 
-        const resultat = await actions.confirm({ redirect: 'if_required' });
+        if (!resultat) resultat = await actions.confirm(options);
         if (resultat && resultat.type === 'success') return reussir();
         const err = (resultat && resultat.error) || {};
-        const horsLigne = navigator.onLine === false;
+        const horsLigne = navigator.onLine === false || err.type === 'api_connection_error';
         echouer(horsLigne ? null : err.message, horsLigne ? 'reseau' : 'refus', err.code);
       } catch (err) {
         report('validation', err, navigator.onLine === false);
@@ -924,7 +1261,6 @@
   // --- Démarrage ---
 
   async function demarrer() {
-    offre = lireOffre();
     if (!offre) return quitter(OFFERS_URL);
     nommerLOffre();
 
@@ -933,6 +1269,7 @@
 
     const client = await clientStripe();
     if (!client) return quitter(offre.page);
+    if (maison) proposerLeNom();
 
     // Stripe.js, la session et les champs partent ensemble : à la suite, l'attente
     // s'additionne. Le premier échec mène au repli ; une session déjà ouverte expire seule.
@@ -959,6 +1296,7 @@
       } else {
         report('cle-publiable', erreurNommee('ClePubliableDifferente', 'Publishable key differs from the server'));
         retirerLesChamps();
+        retirerLIban();
         formulaire = poserLeFormulaire(await stripe, reponse.publishableKey, reponse.clientSecret);
       }
 
@@ -967,17 +1305,22 @@
         throw erreurNommee('SessionIllisible', (charge.error && charge.error.message) || 'loadActions failed');
       }
       const actions = charge.actions;
+      const annonce = maison && sessionConnue() ? montantsAffiches() : null;
       afficher(actions.getSession());
+      sessionLue = true;
+      if (annonce && annonce !== montantsAffiches()) {
+        report('montants', erreurNommee('MontantsDifferents', annonce + ' // ' + montantsAffiches()));
+      }
 
       const carteProposee = offre.mode === 'carte';
       montrer('titre-iban', !carteProposee);
       montrer('titre-moyens', carteProposee);
 
-      const validation = preparerValidation(actions, reponse.sessionId);
+      const validation = preparerValidation(actions, reponse.sessionId, formulaire.stripe);
       auClic = validation.valider;
 
       await attendreLesChamps(formulaire.champs);
-      deplierLesChamps();
+      if (!maison) deplierLesChamps();
       bouton('pret');
       etape('formulaire_affiche');
       track({ event: 'stripe_signup_click', checkoutSessionId: reponse.sessionId });
@@ -987,9 +1330,16 @@
     }
   }
 
+  offre = lireOffre();
+  maison = !!offre && offre.mode !== 'carte' && champsDeLaPage();
   soignerLesTextes();
-  Object.keys(PLACES).forEach(reserverLaPlace);
-  dessinerLAttente();
+  if (maison) {
+    poserNosChamps();
+    annoncer();
+  } else {
+    Object.keys(PLACES).forEach(reserverLaPlace);
+    dessinerLAttente();
+  }
   brancherAide();
   brancherBouton('btn', () => { if (auClic) auClic(); });
 
