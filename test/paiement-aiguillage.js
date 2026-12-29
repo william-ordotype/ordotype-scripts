@@ -115,9 +115,55 @@ test('le bouton de l\'offre dépose l\'offre et ouvre /souscription', async () =
     paymentMethods: ['sepa_debit'], page: `/inscription-offre-speciale/${SLUG}`,
     retour: `/inscription-offre-speciale/${SLUG}?paiement=integre`
   }));
-  assert.deepStrictEqual(t.liens, ['prefetch https://js.stripe.com/clover/stripe.js']);
-  assert.deepStrictEqual(t.scripts, []);
+  assert.deepStrictEqual(t.liens, []);
+  assert.deepStrictEqual(t.scripts, ['https://js.stripe.com/clover/stripe.js']);
   assert.deepStrictEqual(t.erreurs, []);
+});
+
+/** Stripe simulé : note la clé, le champ posé et son retrait. */
+function stripeSimule(t, { pret = true, casse = false } = {}) {
+  const vu = { poses: [], retires: 0, bloc: null };
+  t.w.Stripe = (cle) => ({ elements: () => ({ create: (type, options) => {
+    if (casse) throw new Error('refus');
+    let auPret;
+    return {
+      on: (evt, fn) => { if (evt === 'ready') auPret = fn; },
+      mount: (bloc) => { vu.bloc = bloc; vu.poses.push([cle, type, options.supportedCountries.join()].join(' ')); if (pret) setTimeout(auPret, 10); },
+      destroy: () => { vu.retires += 1; }
+    };
+  } }) });
+  return vu;
+}
+
+test('champ IBAN préparé sur l\'offre : après la page, hors de vue, avec la clé de /souscription, puis retiré', async () => {
+  const cle = /CLE_PUBLIABLE = '(pk_live_\w+)'/.exec(lire('paiement/paiement.js'))[1];
+  const t = page({ query: '?paiement=integre' });
+  const vu = stripeSimule(t);
+  Object.defineProperty(t.w.document, 'readyState', { value: 'interactive', configurable: true });
+  t.w.eval(AIGUILLAGE);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepStrictEqual(t.scripts, [], 'la page de l\'offre passe d\'abord');
+  t.w.dispatchEvent(new t.w.Event('load'));
+  await tick(4);
+  assert.deepStrictEqual(vu.poses, [cle + ' iban SEPA']);
+  assert.ok(vu.bloc.hidden);
+  await tick(40);
+  assert.strictEqual(vu.retires, 1);
+  assert.ok(!vu.bloc.isConnected);
+  assert.deepStrictEqual(t.erreurs.concat(t.rapports), []);
+});
+
+test('champ IBAN impossible à préparer : le bouton de l\'offre marche quand même', async () => {
+  for (const options of [{ echoue: (src) => /stripe/.test(src) }, {}]) {
+    const t = page(Object.assign({ query: '?paiement=integre' }, options));
+    stripeSimule(t, { casse: true });
+    t.w.eval(AIGUILLAGE);
+    await tick(40);
+    t.w.document.getElementById('signup-rempla-stripe-customer').dispatchEvent(new t.w.MouseEvent('click', { bubbles: true, cancelable: true }));
+    assert.deepStrictEqual(t.departs, ['/souscription']);
+    assert.deepStrictEqual(t.erreurs.concat(t.rapports), []);
+  }
 });
 
 test('`?paiement=carte` : le mode carte suit', async () => {
@@ -125,6 +171,8 @@ test('`?paiement=carte` : le mode carte suit', async () => {
   t.w.eval(AIGUILLAGE);
   await tick();
   assert.strictEqual(JSON.parse(t.w.sessionStorage.getItem(CLE)).mode, 'carte');
+  assert.deepStrictEqual(t.liens, ['prefetch https://js.stripe.com/clover/stripe.js']);
+  assert.deepStrictEqual(t.scripts, []);
 });
 
 test('membre sans client Stripe, sans bouton ou sans prix : parcours habituel chargé', async () => {

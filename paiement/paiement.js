@@ -401,6 +401,7 @@
   async function repli(client, raison) {
     if (repliEnCours) return;
     repliEnCours = true;
+    fermerLeBouton();
     racine.setAttribute('data-paie-etat', 'chargement');
     viderLesChamps();
     montrer('aide-btn', false);
@@ -469,8 +470,7 @@
       return squelettesDesTextes();
     }
     bouton('pret');
-    const btn = $('btn');
-    if (btn) activer(btn, false);
+    auClic = cliquerTot;
   }
 
   // --- Lecture de la session : montants, dates, variante ---
@@ -653,6 +653,27 @@
     activer(btn, !encours);
     if (encours) btn.setAttribute('aria-busy', 'true');
     else btn.removeAttribute('aria-busy');
+  }
+
+  // Clic avant que Stripe soit prêt : la saisie est contrôlée tout de suite, et la validation
+  // part d'elle-même une fois la session lue et ses montants comparés (cf. `demarrer`).
+  let clicEnAttente = false;
+
+  function cliquerTot() {
+    if (!lireLaSaisie()) {
+      etape('bouton_clique');
+      etape('erreur', { type_erreur: 'champ', code_erreur: 'aucun' });
+      return;
+    }
+    clicEnAttente = true;
+    bouton('encours');
+  }
+
+  function fermerLeBouton() {
+    auClic = null;
+    if (clicEnAttente) bouton('pret');
+    clicEnAttente = false;
+    if ($('btn')) activer($('btn'), false);
   }
 
   // `message` : refus de Stripe, déjà en français. Sans message : panne de réseau.
@@ -925,6 +946,7 @@
   const IBAN_VIDE = { empty: true, complete: false };
   let champIban = null;
   let etatIban = IBAN_VIDE;
+  let ibanPret = false;
 
   function viderLeCadre() {
     const cadre = champ('iban');
@@ -958,6 +980,7 @@
       element.on('ready', () => {
         const attente = cadre.querySelector('[data-paie-squelette]');
         if (attente) cadre.removeChild(attente);
+        ibanPret = true;
         resolve();
       });
       element.on('loaderror', (e) => {
@@ -989,6 +1012,7 @@
     champIban.destroy();
     champIban = null;
     etatIban = IBAN_VIDE;
+    ibanPret = false;
     viderLeCadre();
   }
 
@@ -1048,9 +1072,10 @@
     return etatIban.empty ? 'vide' : etatIban.complete ? null : 'faux';
   }
 
-  // Saisie complète, ou null : le premier champ à corriger est alors montré.
+  // Saisie complète, ou null : le premier champ à corriger est alors montré. Un champ IBAN pas
+  // encore affiché n'est pas reproché au membre : la validation, plus tard, le relit.
   function lireLaSaisie() {
-    const fautifs = ['iban'].concat(CHAMPS).filter((nom) => {
+    const fautifs = (ibanPret ? ['iban'] : []).concat(CHAMPS).filter((nom) => {
       const defaut = defautDuChamp(nom);
       signalerLeChamp(nom, defaut);
       return !!defaut;
@@ -1308,7 +1333,8 @@
       const annonce = maison && sessionConnue() ? montantsAffiches() : null;
       afficher(actions.getSession());
       sessionLue = true;
-      if (annonce && annonce !== montantsAffiches()) {
+      const ecart = !!annonce && annonce !== montantsAffiches();
+      if (ecart) {
         report('montants', erreurNommee('MontantsDifferents', annonce + ' // ' + montantsAffiches()));
       }
 
@@ -1317,13 +1343,20 @@
       montrer('titre-moyens', carteProposee);
 
       const validation = preparerValidation(actions, reponse.sessionId, formulaire.stripe);
-      auClic = validation.valider;
 
       await attendreLesChamps(formulaire.champs);
       if (!maison) deplierLesChamps();
+      auClic = validation.valider;
       bouton('pret');
       etape('formulaire_affiche');
       track({ event: 'stripe_signup_click', checkoutSessionId: reponse.sessionId });
+      if (!clicEnAttente) return;
+      clicEnAttente = false;
+      // Le membre a cliqué en lisant d'autres montants : il lit les nouveaux et valide à nouveau.
+      if (!ecart) return void validation.valider();
+      etape('bouton_clique');
+      etape('erreur', { type_erreur: 'champ', code_erreur: 'montant_change' });
+      afficherErreur('Le prix affiché a changé. Vérifiez-le, puis validez à nouveau.');
     } catch (err) {
       report(contexte, err, contexte === 'stripe-js' || (contexte === 'session' && err.name !== 'SessionRefused'));
       return repli(client, err.name);

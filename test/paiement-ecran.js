@@ -561,22 +561,98 @@ function remplir(t, valeurs = {}) {
   Object.keys(tout).filter((nom) => tout[nom] !== undefined).forEach((nom) => saisir(t, nom, tout[nom]));
 }
 
-test('champs de la page : affichés avant Stripe.js, montants connus d\'avance, bouton encore inactif', async () => {
+test('champs de la page : affichés avant Stripe.js, montants connus d\'avance, bouton déjà actif', async () => {
   const t = await ouvrir({ champsPage: true, offre: HOMEDOC, stripeLent: 150, attente: 20, membre: { prnom: 'Camille', nom: 'Test' } });
   assert.ok(vu(t, 'champs-iban') && vu(t, 'champs-adresse') && vu(t, 'mandat'));
   assert.ok(!vu(t, 'attente') && !vu(t, 'vide-iban') && !vu(t, 'faux-iban'));
   assert.match(texte(t, 'ligne-suite'), /29 janvier 2027 ?puis chaque mois, pendant 12 mois ?21 €/);
   assert.strictEqual(texte(t, 'btn'), 'Démarrer la période d\'essai');
-  assert.ok(!actif(t));
+  assert.ok(actif(t));
   assert.ok(champ(t, 'iban').querySelector('[data-paie-squelette]'), 'attente dans le cadre de l\'IBAN');
   assert.strictEqual(champ(t, 'nom').value, 'Camille Test');
-  await cliquer(t);
-  assert.strictEqual(t.comptes.length, 0);
   await pause(200);
   assert.ok(actif(t));
   assert.deepStrictEqual(t.poses, ['iban pk_test_x'], 'un seul champ de Stripe : l\'IBAN');
   assert.ok(!champ(t, 'iban').querySelector('[data-paie-squelette]') && champ(t, 'iban').querySelector('[data-champ="iban"]'));
   assert.deepStrictEqual(t.rapports.concat(t.erreurs), []);
+});
+
+// Serveur lent : la saisie peut être finie avant que la session arrive.
+const LENTE = (ms, suite = INTEGREE) => (corps) => (corps.integre ? pause(ms).then(suite) : HEBERGEE());
+
+test('clic avant la session, saisie complète : attente visible, puis une seule validation', async () => {
+  const t = await ouvrir({ champsPage: true, offre: HOMEDOC, repond: LENTE(120) });
+  remplir(t);
+  await cliquer(t);
+  await cliquer(t);
+  assert.ok(!actif(t));
+  assert.ok(vu(t, 'btn-encours') && vu(t, 'ne-pas-fermer') && !vu(t, 'btn-essai'));
+  assert.deepStrictEqual([t.comptes.length, t.confirmations, t.departs.length], [0, 0, 0]);
+  await pause(180);
+  assert.deepStrictEqual([t.comptes.length, t.confirmations, t.departs.length], [1, 1, 1]);
+  assert.match(t.departs[0], /mes-informations\?ordo_checkout=/);
+  const etapes = (t.w.dataLayer || []).filter((e) => e.event === 'paiement_etape').map((e) => e.etape);
+  assert.strictEqual(etapes.slice(-3).join(' '), 'formulaire_affiche bouton_clique reussite');
+  assert.deepStrictEqual(t.rapports.concat(t.erreurs), []);
+});
+
+test('clic avant la session, prix différent chez Stripe : rien n\'est validé, le membre relit', async () => {
+  for (const donnees of [session({ plein: 3200, remise: 960 }), session({ du: 1500, essai: null })]) {
+    const t = await ouvrir({ champsPage: true, offre: HOMEDOC, donnees, repond: LENTE(80) });
+    remplir(t);
+    await cliquer(t);
+    await pause(140);
+    assert.deepStrictEqual([t.comptes.length, t.confirmations], [0, 0]);
+    assert.match(texte(t, 'erreur'), /Le prix affiché a changé\. Vérifiez-le, puis validez à nouveau\./);
+    assert.ok(actif(t) && !vu(t, 'btn-encours'));
+    assert.strictEqual((t.w.dataLayer || []).filter((e) => e.code_erreur === 'montant_change').length, 1);
+    await cliquer(t);
+    assert.strictEqual(t.confirmations, 1);
+  }
+});
+
+test('clic avant la session, saisie incomplète : signalée tout de suite, rien ne part ensuite', async () => {
+  const t = await ouvrir({ champsPage: true, offre: HOMEDOC, repond: LENTE(80) });
+  remplir(t, { iban: 'faux', ville: '' });
+  await cliquer(t);
+  assert.ok(vu(t, 'faux-iban') && vu(t, 'vide-ville') && !vu(t, 'vide-nom'));
+  assert.ok(actif(t) && !vu(t, 'btn-encours'));
+  await pause(140);
+  assert.deepStrictEqual([t.comptes.length, t.confirmations], [0, 0]);
+  assert.ok(actif(t));
+});
+
+test('clic avant l\'arrivée du champ IBAN : il n\'est réclamé qu\'une fois affiché', async () => {
+  const t = await ouvrir({ champsPage: true, offre: HOMEDOC, stripeLent: 120, attente: 20 });
+  await cliquer(t);
+  assert.ok(vu(t, 'vide-rue') && !vu(t, 'vide-iban'));
+  remplir(t, { iban: undefined });
+  await cliquer(t);
+  assert.ok(vu(t, 'btn-encours'));
+  await pause(180);
+  assert.ok(vu(t, 'vide-iban') && actif(t) && !vu(t, 'btn-encours'));
+  assert.ok(t.iban.visees > 0);
+  assert.deepStrictEqual([t.comptes.length, t.confirmations], [0, 0]);
+  assert.deepStrictEqual(t.erreurs, []);
+});
+
+test('clic avant une session refusée, ou membre déjà abonné : bouton refermé, rien n\'est validé', async () => {
+  const refusee = await ouvrir({ champsPage: true, offre: HOMEDOC, repond: LENTE(80, () => reponse(500, {})) });
+  remplir(refusee);
+  await cliquer(refusee);
+  await pause(140);
+  assert.deepStrictEqual(refusee.departs, ['https://checkout.stripe.com/c/pay/cs_test_repli']);
+  assert.ok(!actif(refusee) && !vu(refusee, 'btn-encours') && !vu(refusee, 'ne-pas-fermer'));
+  assert.strictEqual(champ(refusee, 'rue').value, '');
+  await cliquer(refusee);
+  assert.deepStrictEqual([refusee.comptes.length, refusee.confirmations], [0, 0]);
+
+  const abonne = await ouvrir({ champsPage: true, offre: HOMEDOC, repond: LENTE(80, () => reponse(409, { error: 'already_subscribed' })) });
+  remplir(abonne);
+  await cliquer(abonne);
+  await pause(140);
+  assert.deepStrictEqual(abonne.departs, [OFFRE.page]);
+  assert.deepStrictEqual([abonne.comptes.length, abonne.confirmations], [0, 0]);
 });
 
 test('liste des pays : France choisie, outre-mer en tête, noms en français, sans doublon', async () => {
@@ -601,7 +677,9 @@ test('offre inconnue du script : squelettes, puis les montants de Stripe, sans a
   const t = await ouvrir({ champsPage: true, stripeLent: 80, attente: 20 });
   assert.ok(vu(t, 'champs-iban'));
   assert.ok(!/\{|[1-9]\d* €/.test(texte(t)), texte(t));
+  assert.ok(!actif(t), 'le texte du bouton dépend du montant : il attend la session');
   await pause(120);
+  assert.ok(actif(t));
   assert.match(texte(t, 'ligne-suite'), /21 €/);
   assert.deepStrictEqual(t.rapports, []);
 });

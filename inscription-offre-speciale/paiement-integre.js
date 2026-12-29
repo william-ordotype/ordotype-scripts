@@ -27,6 +27,8 @@
     var PAGE_PAIEMENT = '/souscription';
     var STORAGE_KEY = 'ordo-paiement-offre';
     var STRIPE_JS = 'https://js.stripe.com/clover/stripe.js';
+    // Clé publique, la même que dans paiement/paiement.js.
+    var CLE_PUBLIABLE = 'pk_live_51K2AysKEPftl7d7ikrHBvUaOugdnljtnLiepcpyYAEleyKPHTwKYeN6sYZx87W2YD8f1U0czoAqpinOUsbUzZLdu00enzfCHba';
     var REDIRECT_LABEL = 'Patientez…';
 
     var config = window.STRIPE_CHECKOUT_CONFIG || {};
@@ -92,13 +94,43 @@
         return (node.children && node.children.length === 0) ? node : null;
     }
 
-    // Le navigateur garde le script de Stripe pour la page suivante.
+    // Le navigateur garde les fichiers de Stripe pour la page suivante.
     function preparerStripe() {
+        if (mode() === 'integre') {
+            if (document.readyState === 'complete') preparerLIban();
+            else window.addEventListener('load', preparerLIban);
+            return;
+        }
         var link = document.createElement('link');
         link.rel = 'prefetch';
         link.as = 'script';
         link.href = STRIPE_JS;
         document.head.appendChild(link);
+    }
+
+    // Un champ IBAN vide est posé hors de vue, puis retiré dès qu'il est chargé : celui de
+    // /souscription s'affiche alors sans attendre ses fichiers. Un échec ici est sans effet
+    // pour le membre, /souscription recharge ce qui manque.
+    function preparerLIban() {
+        var script = document.createElement('script');
+        script.src = STRIPE_JS;
+        script.onload = function() {
+            try {
+                var bloc = document.createElement('div');
+                bloc.hidden = true;
+                document.body.appendChild(bloc);
+                var element = window.Stripe(CLE_PUBLIABLE, { locale: 'fr' }).elements({ locale: 'fr' })
+                    .create('iban', { supportedCountries: ['SEPA'] });
+                element.on('ready', function() {
+                    element.destroy();
+                    bloc.remove();
+                });
+                element.mount(bloc);
+            } catch (e) {
+                console.warn(PREFIX, 'Champ IBAN non préparé', e && e.name);
+            }
+        };
+        document.head.appendChild(script);
     }
 
     function brancher() {
