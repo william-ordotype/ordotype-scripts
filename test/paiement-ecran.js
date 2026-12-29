@@ -22,6 +22,7 @@ const SESSION_URL = 'https://checkout.ordotype.fr/.netlify/functions/create-chec
 
 // jsdom ne navigue pas : les départs sont notés au lieu d'être tentés.
 const TESTABLE = SCRIPT
+  .replace(/'pk_live_\w+'/, "'pk_test_x'")
   .replace(/window\.location\.href = /g, 'window.__depart = ')
   .replace(/window\.location\.replace\(/g, 'window.__partir(')
   .replace(/window\.location\.reload\(/g, 'window.__recharger(');
@@ -59,7 +60,7 @@ const pause = (ms = 15) => new Promise((r) => setTimeout(r, ms));
 
 async function ouvrir({
   offre = OFFRE, donnees = session(), maintenant = '2026-12-29T10:00:00Z', client = 'cus_test',
-  stripeJs = 'ok', repond = (corps) => (corps.integre ? INTEGREE() : HEBERGEE()),
+  stripeJs = 'ok', stripeLent = 0, attente = 40, repond = (corps) => (corps.integre ? INTEGREE() : HEBERGEE()),
   validation = () => ({ type: 'success' }), confirmation = () => ({ type: 'success' }), champs = 'ready', loadActions = null
 } = {}) {
   const erreurs = [];
@@ -69,7 +70,7 @@ async function ouvrir({
     url: 'https://www.ordotype.fr/souscription', runScripts: 'outside-only', virtualConsole
   });
   const w = dom.window;
-  const t = { w, erreurs, departs: [], recharges: 0, demandes: [], rapports: [], paniers: [], ecouteurs: {}, elements: {}, confirmations: 0, session: donnees, stripeDemande: 0 };
+  const t = { w, erreurs, departs: [], recharges: 0, demandes: [], rapports: [], paniers: [], ecouteurs: {}, elements: {}, confirmations: 0, session: donnees, stripeDemande: 0, poses: [] };
 
   w.eval(`(() => { const D = Date, T = ${Date.parse(maintenant)};
     window.Date = class extends D { constructor(...a) { if (a.length) super(...a); else super(T); } static now() { return T + (D.now() - ${Date.now()}); } }; })()`);
@@ -94,10 +95,13 @@ async function ouvrir({
     const el = { nom, options, on: (evt, fn) => { el[evt] = fn; }, mount: (bloc) => {
       el.bloc = bloc;
       bloc.innerHTML = '<i data-champ="' + nom + '"></i>';
-      setTimeout(() => {
+      // Comme chez Stripe : un champ n'est prêt qu'une fois la session connue.
+      const cle = t.cle;
+      Promise.resolve(t.init.clientSecret).then(() => pause(0)).then(() => {
         if (champs === 'ready') el.ready();
-        else el.loaderror({ error: { message: 'load failed for ' + SECRET } });
-      }, 0);
+        else if (champs === 'loaderror') el.loaderror({ error: { message: 'load failed for ' + SECRET } });
+      });
+      t.poses.push(nom + ' ' + cle);
     } };
     t.elements[nom] = el;
     return el;
@@ -108,7 +112,7 @@ async function ouvrir({
     return { initCheckout: (init) => {
       t.init = init;
       return {
-        loadActions: () => Promise.resolve(loadActions || { type: 'success', actions: {
+        loadActions: () => Promise.resolve(init.clientSecret).then(() => loadActions || { type: 'success', actions: {
           getSession: () => t.session,
           validateElements: () => Promise.resolve(validation(t)),
           confirm: (o) => { t.confirmations += 1; t.optionsConfirm = o; return Promise.resolve().then(() => confirmation(t)); }
@@ -128,12 +132,12 @@ async function ouvrir({
       if (stripeJs !== 'ok') return noeud.onerror();
       w.Stripe = Stripe;
       noeud.onload();
-    }, 0);
+    }, stripeLent);
     return noeud;
   };
 
   w.eval(TESTABLE);
-  await pause(40);
+  await pause(attente);
   return t;
 }
 
@@ -228,7 +232,7 @@ test('demande au serveur : offre de la page, jeton du membre, session intégrée
     stripeCustomerId: 'cus_test', priceId: 'price_test', couponId: 'coupon_test',
     successUrl: OFFRE.successUrl, cancelUrl: OFFRE.cancelUrl, payment_method_types: ['sepa_debit'], integre: true
   });
-  assert.strictEqual(t.init.clientSecret, SECRET);
+  assert.strictEqual(await t.init.clientSecret, SECRET);
   assert.strictEqual(t.cle, 'pk_test_x');
 });
 
@@ -369,15 +373,93 @@ test('la place du formulaire est gardée jusqu\'à ce que la taille des champs s
   assert.strictEqual(t.w.document.getElementById('paie-element-adresse').style.height, '');
 });
 
-test('Stripe.js bloqué : page de Stripe, sans session intégrée ouverte pour rien', async () => {
-  const t = await ouvrir({ stripeJs: 'bloqué' });
+test('Stripe.js, session et champs partent ensemble, le formulaire s\'ouvre une fois tout prêt', async () => {
+  // Serveur lent : les champs de Stripe sont déjà posés, repliés, et rien ne se valide.
+  let t = await ouvrir({ repond: () => pause(120).then(INTEGREE) });
+  assert.deepStrictEqual(t.poses, ['paiement pk_test_x', 'adresse pk_test_x']);
+  assert.strictEqual($(t, 'ecran').getAttribute('data-paie-etat'), 'chargement');
+  assert.ok(vu(t, 'attente') && !actif(t));
+  assert.strictEqual(t.w.document.querySelector('[data-champ="paiement"]').parentNode.style.height, '0px');
+  assert.deepStrictEqual(etapes(t), []);
+  await pause(140);
+  assert.strictEqual($(t, 'ecran').getAttribute('data-paie-etat'), 'pret');
+  assert.ok(!vu(t, 'attente') && actif(t));
+  assert.strictEqual(t.poses.length, 2);
+  assert.deepStrictEqual(etapes(t), ['formulaire_affiche']);
+
+  // Stripe lent : la session est déjà demandée.
+  t = await ouvrir({ stripeLent: 120 });
   assert.strictEqual(t.demandes.length, 1);
-  assert.ok(!('integre' in t.demandes[0].corps));
-  assert.ok(!t.demandes[0].headers.Authorization);
+  assert.strictEqual(t.poses.length, 0);
+  await pause(140);
+  assert.ok(actif(t));
+  assert.deepStrictEqual(t.rapports, []);
+});
+
+test('attente : squelettes à la place des textes et des champs, nom de l\'offre déjà lisible', async () => {
+  const barres = (t, dans = '') => Array.from(t.w.document.querySelectorAll(`${dans} [data-paie-squelette]`));
+  let t = await ouvrir({ repond: () => pause(120).then(INTEGREE) });
+  assert.strictEqual(texte(t, 'nom'), 'Le Club Test');
+  assert.strictEqual($(t, 'nom').style.visibility, 'visible');
+  for (const nom of ['titre-un-mois', 'ligne-suite', 'debit-plus-tard']) {
+    assert.ok(barres(t, `[data-paie="${nom}"]`).length, nom);
+  }
+  assert.ok(barres(t, '#paie-element-paiement').length > 2 && barres(t, '#paie-element-adresse').length);
+  assert.strictEqual(barres(t, '[data-paie="btn"]').length, 0);
+  assert.ok(barres(t).every((el) => el.getAttribute('aria-hidden') === 'true'));
+  // Ni jeton, ni montant ou date qui pourraient passer pour les vrais.
+  const caches = barres(t).map((el) => el.textContent).join(' ');
+  assert.ok(!/[{}]|[1-9]/.test(caches), caches);
+  await pause(140);
+  assert.deepStrictEqual(barres(t), []);
+  assert.deepStrictEqual(t.erreurs, []);
+
+  // Tout en panne : les barres s'effacent, l'erreur reste seule.
+  t = await ouvrir({ repond: () => reponse(502, { error: 'panne' }) });
+  assert.ok(vu(t, 'erreur') && barres(t).every((el) => el.style.visibility === 'hidden'));
+});
+
+test('champs jamais prêts : le bouton reste inactif, le montant est affiché', async () => {
+  const t = await ouvrir({ champs: 'muet' });
+  assert.strictEqual($(t, 'ecran').getAttribute('data-paie-etat'), 'pret');
+  assert.ok(vu(t, 'attente') && !actif(t));
+  assert.deepStrictEqual(etapes(t), []);
+  t.w.close();
+});
+
+test('clé publique différente de celle du serveur : champs reposés avec la sienne, et signalé', async () => {
+  const t = await ouvrir({ repond: () => reponse(200, { sessionId: 'cs_test_a1b2', clientSecret: SECRET, publishableKey: 'pk_test_autre' }) });
+  assert.deepStrictEqual(t.poses, ['paiement pk_test_x', 'adresse pk_test_x', 'paiement pk_test_autre', 'adresse pk_test_autre']);
+  assert.strictEqual(t.w.document.querySelectorAll('[data-champ]').length, 2);
+  assert.ok(actif(t));
+  assert.deepStrictEqual(t.departs, []);
+  assert.strictEqual(t.rapports.length, 1);
+  assert.match(t.rapports[0], /cle-publiable/);
+  assert.ok(!t.rapports[0].includes('pk_'));
+});
+
+test('Stripe.js bloqué : page de Stripe, un seul repli', async () => {
+  const t = await ouvrir({ stripeJs: 'bloqué' });
+  // La session intégrée est partie en même temps que Stripe.js ; elle expire seule.
+  assert.deepStrictEqual(t.demandes.map((d) => 'integre' in d.corps), [true, false]);
+  assert.ok(!t.demandes[1].headers.Authorization);
   assert.deepStrictEqual(t.departs, ['https://checkout.stripe.com/c/pay/cs_test_repli']);
   assert.strictEqual(t.paniers.length, 1);
   assert.ok(vu(t, 'attente-repli') && !vu(t, 'attente'));
   assert.deepStrictEqual(etapes(t), ['repli']);
+  assert.strictEqual(t.rapports.length, 1);
+  assert.match(t.rapports[0], /stripe-js/);
+});
+
+test('session refusée avant l\'arrivée de Stripe.js : repli immédiat, aucun champ posé ensuite', async () => {
+  const t = await ouvrir({ stripeLent: 80, repond: (c) => (c.integre ? reponse(503, { error: 'x' }) : HEBERGEE()) });
+  assert.deepStrictEqual(t.departs, ['https://checkout.stripe.com/c/pay/cs_test_repli']);
+  await pause(100);
+  assert.strictEqual(t.poses.length, 0);
+  assert.strictEqual(t.demandes.length, 2);
+  assert.strictEqual(t.departs.length, 1);
+  assert.strictEqual(t.rapports.length, 1);
+  assert.match(t.rapports[0], /OrdoPaiement:session/);
 });
 
 test('session intégrée refusée, champs en panne ou session illisible : page de Stripe', async () => {
@@ -393,6 +475,8 @@ test('session intégrée refusée, champs en panne ou session illisible : page d
     assert.deepStrictEqual(t.departs, ['https://checkout.stripe.com/c/pay/cs_test_repli']);
     assert.strictEqual(t.w.document.querySelectorAll('[data-champ]').length, 0);
     assert.strictEqual($(t, 'ecran').getAttribute('data-paie-etat'), 'chargement');
+    assert.strictEqual(t.rapports.length, 1, JSON.stringify(t.rapports));
+    assert.deepStrictEqual(etapes(t), ['repli']);
     assert.ok(!JSON.stringify(t.rapports).includes('secret_'), JSON.stringify(t.rapports));
   }
 });
@@ -407,8 +491,16 @@ test('repli en panne lui aussi : erreur et « Réessayer », qui recharge la pag
 });
 
 test('déjà abonné : retour à la page de l\'offre ; client en autre devise : sa page', async () => {
-  let t = await ouvrir({ repond: () => reponse(409, { error: 'x', reason: 'x', eligible: false }) });
+  const abonne = () => reponse(409, { error: 'x', reason: 'x', eligible: false });
+  let t = await ouvrir({ repond: abonne });
   assert.deepStrictEqual(t.departs, [OFFRE.page]);
+  assert.ok(!actif(t) && t.demandes.length === 1);
+  assert.deepStrictEqual(t.rapports, []);
+  // Sans attendre Stripe.js, même s'il finit par être bloqué.
+  t = await ouvrir({ repond: abonne, stripeLent: 80, stripeJs: 'bloqué' });
+  assert.deepStrictEqual(t.departs, [OFFRE.page]);
+  await pause(100);
+  assert.deepStrictEqual([t.departs.length, t.demandes.length, t.rapports.length], [1, 1, 0]);
   t = await ouvrir({ repond: () => reponse(200, { reason: 'currency_mismatch', redirectUrl: 'https://www.ordotype.fr/offre-suisse' }) });
   assert.deepStrictEqual(t.departs, ['https://www.ordotype.fr/offre-suisse']);
 });

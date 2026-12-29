@@ -1614,6 +1614,15 @@ from the Stripe session (nothing hard-coded).
 
 The button text depends only on the amount due today: `btn-essai` at 0, `btn-payer` (with the amount) above.
 
+### Loading
+
+Stripe.js and the session are requested together, and Stripe's fields are mounted before the session is back
+(`initCheckout` takes the secret as a promise). This needs Stripe's public key in the script (`CLE_PUBLIABLE`): when
+the checkout function returns another one, its key wins and the fields are mounted again with it.
+
+While waiting, every text with tokens and the fields' areas are drawn as skeletons with the `compte-v2_squelette` class
+of the Account page (look set in the Designer), at the size of what replaces them, so nothing moves.
+
 ### Fallback
 
 Stripe.js blocked, session refused or fields not loading: the same offer opens on Stripe's own payment page.
