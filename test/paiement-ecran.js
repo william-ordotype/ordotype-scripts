@@ -318,7 +318,13 @@ test('refus : message de Stripe, « Réessayer », puis réussite', async () => 
   const t = await ouvrir({
     confirmation: (x) => (x.confirmations === 1 ? { type: 'error', error: { code: 'paymentFailed', message: 'Votre carte a été refusée.' } } : { type: 'success' })
   });
+  // Le message est sous l'écran : la page y descend.
+  const defilements = [];
+  t.w.scrollTo = (o) => defilements.push(o.top);
+  t.w.pageYOffset = 200;
+  $(t, 'erreur').getBoundingClientRect = () => ({ top: 924, bottom: 1069 });
   await cliquer(t);
+  assert.deepStrictEqual(defilements, [1108], 'retour sur le message');
   assert.ok(vu(t, 'erreur') && vu(t, 'erreur-refus') && !vu(t, 'erreur-reseau'));
   assert.strictEqual(texte(t, 'erreur-refus'), 'Votre carte a été refusée. Rien n\'a été débité.');
   assert.strictEqual(texte(t, 'btn'), 'Réessayer');

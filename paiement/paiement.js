@@ -517,6 +517,16 @@
     montrer('erreur-refus', !!texte);
     montrer('erreur-reseau', !texte);
     montrer('erreur', true);
+    const el = $('erreur');
+    if (!el) return;
+    const place = el.getBoundingClientRect();
+    if (place.top < 0 || place.bottom > window.innerHeight) defilerJusqua(place.top);
+  }
+
+  // `haut` : distance de l'élément au haut de l'écran.
+  function defilerJusqua(haut) {
+    const calme = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    window.scrollTo({ top: Math.max(0, window.pageYOffset + haut - 16), behavior: calme ? 'auto' : 'smooth' });
   }
 
   // --- Champs de Stripe ---
@@ -658,8 +668,7 @@
     if (!el) return;
     const haut = el.parentNode.getBoundingClientRect().top;
     if (haut >= 0 && haut < window.innerHeight / 2) return;
-    const calme = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    window.scrollTo({ top: Math.max(0, window.pageYOffset + haut - 16), behavior: calme ? 'auto' : 'smooth' });
+    defilerJusqua(haut);
   }
 
   function monterLesChamps(checkout) {
