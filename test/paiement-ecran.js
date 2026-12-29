@@ -72,7 +72,7 @@ async function ouvrir({
   const t = { w, erreurs, departs: [], recharges: 0, demandes: [], rapports: [], paniers: [], ecouteurs: {}, elements: {}, confirmations: 0, session: donnees, stripeDemande: 0 };
 
   w.eval(`(() => { const D = Date, T = ${Date.parse(maintenant)};
-    window.Date = class extends D { constructor(...a) { if (a.length) super(...a); else super(T); } static now() { return T; } }; })()`);
+    window.Date = class extends D { constructor(...a) { if (a.length) super(...a); else super(T); } static now() { return T + (D.now() - ${Date.now()}); } }; })()`);
   Object.defineProperty(w, '__depart', { set(url) { t.departs.push(String(url)); } });
   w.__partir = (url) => t.departs.push(String(url));
   w.__recharger = () => { t.recharges += 1; };
@@ -276,7 +276,21 @@ test('pendant l\'enregistrement : bouton bloqué, « Ne fermez pas cette page. �
 
 test('champ incomplet : Stripe l\'écrit sous le champ, rien n\'est validé, le bouton revient', async () => {
   const t = await ouvrir({ validation: () => ({ type: 'error', error: { message: 'IBAN incomplet' } }) });
+  const defilements = [];
+  t.w.scrollTo = (o) => defilements.push(o.top);
+  // Sur téléphone, les champs sont au-dessus de l'écran quand on touche le bouton.
+  const placeEn = (id, haut) => { t.w.document.getElementById(id).parentNode.getBoundingClientRect = () => ({ top: haut }); };
+  t.w.pageYOffset = 900;
+  placeEn('paie-element-paiement', -500);
+  placeEn('paie-element-adresse', -100);
   await cliquer(t);
+  assert.deepStrictEqual(defilements, [384], 'retour sur l\'IBAN');
+  t.elements.paiement.change({ complete: true, empty: false, value: { type: 'sepa_debit' } });
+  await cliquer(t);
+  assert.deepStrictEqual(defilements, [384, 784], 'IBAN complet : retour sur l\'adresse');
+  placeEn('paie-element-adresse', 60);
+  await cliquer(t);
+  assert.strictEqual(defilements.length, 2, 'champ déjà visible : la page ne bouge pas');
   assert.strictEqual(t.confirmations, 0);
   assert.ok(!vu(t, 'erreur'));
   assert.strictEqual(texte(t, 'btn'), 'Démarrer la période d\'essai');
@@ -317,6 +331,19 @@ test('session expirée au clic : la page se recharge pour en ouvrir une neuve', 
   await cliquer(t);
   assert.strictEqual(t.recharges, 1);
   assert.strictEqual(t.confirmations, 0);
+});
+
+test('la place du formulaire est gardée jusqu\'à ce que la taille des champs soit stable', async () => {
+  const t = await ouvrir();
+  const bloc = t.w.document.getElementById('paie-element-paiement');
+  assert.ok(vu(t, 'groupe-adresse'));
+  assert.strictEqual(t.elements.paiement.bloc.style.height, '', 'champ déplié dès qu\'il est prêt');
+  assert.match(bloc.style.height, /^\d+px$/);
+  assert.strictEqual(t.w.document.getElementById('paie-element-adresse').style.height, '96px');
+  await pause(1200);
+  assert.strictEqual(bloc.style.height, '');
+  assert.strictEqual(bloc.style.overflow, '');
+  assert.strictEqual(t.w.document.getElementById('paie-element-adresse').style.height, '');
 });
 
 test('Stripe.js bloqué : page de Stripe, sans session intégrée ouverte pour rien', async () => {

@@ -429,6 +429,15 @@
 
   let variante = 'essai';
 
+  // Avant la lecture de la session, les modèles (« pendant {duree} mois ») occupent déjà
+  // leur place sans se voir. Plus longs que le texte final, ils prendraient une ligne de trop.
+  function modelesSurUneLigne(oui) {
+    Array.prototype.forEach.call(racine.querySelectorAll('[data-paie^="ligne-"] [data-paie-modele]'), (el) => {
+      el.style.whiteSpace = oui ? 'nowrap' : '';
+      el.style.overflow = oui ? 'hidden' : '';
+    });
+  }
+
   function afficher(session) {
     const lu = lire(session, new Date());
     variante = lu.variante;
@@ -452,6 +461,7 @@
     remplir(lu.valeurs);
     const vides = jetonsVisibles();
     if (vides.length) throw erreurNommee('SessionIllisible', 'Unfilled text: ' + vides.join(' '));
+    modelesSurUneLigne(false);
     racine.setAttribute('data-paie-etat', 'pret');
   }
 
@@ -542,22 +552,91 @@
 
   const emplacements = {};
 
+  // Place gardée pendant le chargement, pour que la page ne saute pas à l'arrivée des
+  // champs. Hauteurs relevées sur le formulaire : IBAN et mandat SEPA, puis l'adresse
+  // déjà connue. Elle est rendue ensuite : la carte ou une autre adresse prennent la leur.
+  const PLACES = {
+    'paie-element-paiement': (largeur) => (largeur < 340 ? 474 : largeur < 400 ? 423 : 389),
+    'paie-element-adresse': () => 96
+  };
+
+  function reserverLaPlace(id) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.style.height = PLACES[id](el.offsetWidth) + 'px';
+    el.style.overflow = 'hidden';
+  }
+
+  function rendreLaPlace(id) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.style.height = '';
+    el.style.overflow = '';
+  }
+
+  // Stripe annonce un champ prêt, puis change encore sa hauteur : une seconde environ pour
+  // le paiement (relevé : 765 px, puis 431), 0,3 s pour l'adresse (256 px, puis 104).
+  function rendreUneFoisStable(id, calme) {
+    const debut = Date.now();
+    let derniere = null;
+    let depuis = debut;
+    const minuteur = setInterval(() => {
+      const taille = emplacements[id] ? emplacements[id].offsetHeight : 0;
+      if (taille !== derniere) {
+        derniere = taille;
+        depuis = Date.now();
+      }
+      if (Date.now() - depuis < calme && Date.now() - debut < 3000) return;
+      clearInterval(minuteur);
+      rendreLaPlace(id);
+    }, 50);
+  }
+
   // Le champ va dans un bloc à lui : l'emplacement porte aussi le message d'attente.
+  // Il reste replié (et non `display: none`, qui empêcherait Stripe de le mesurer)
+  // jusqu'à ce que tous les champs soient prêts.
   function placer(element, id) {
     const parent = document.getElementById(id);
     if (!parent) throw erreurNommee('EmplacementAbsent', 'Missing #' + id);
     const bloc = document.createElement('div');
+    bloc.style.height = '0';
+    bloc.style.overflow = 'hidden';
     parent.appendChild(bloc);
     emplacements[id] = bloc;
     element.mount(bloc);
   }
 
+  function deplierLesChamps() {
+    Object.keys(emplacements).forEach((id) => {
+      emplacements[id].style.height = '';
+      emplacements[id].style.overflow = '';
+    });
+    montrer('attente', false);
+    rendreUneFoisStable('paie-element-adresse', 300);
+    rendreUneFoisStable('paie-element-paiement', 1000);
+  }
+
   function viderLesChamps() {
+    Object.keys(PLACES).forEach(rendreLaPlace);
     Object.keys(emplacements).forEach((id) => {
       if (emplacements[id].parentNode) emplacements[id].parentNode.removeChild(emplacements[id]);
       delete emplacements[id];
     });
     montrer('groupe-adresse', false);
+  }
+
+  // Moyen de paiement rempli ou non, d'après Stripe : dit quel bloc est à corriger.
+  let paiementComplet = false;
+
+  // Stripe écrit l'erreur sous le champ. Sur téléphone, le champ est au-dessus de l'écran
+  // quand on touche le bouton : sans ce défilement, rien ne semblerait se passer.
+  function montrerLeChampACorriger() {
+    const el = document.getElementById(paiementComplet ? 'paie-element-adresse' : 'paie-element-paiement');
+    if (!el) return;
+    const haut = el.parentNode.getBoundingClientRect().top;
+    if (haut >= 0 && haut < window.innerHeight / 2) return;
+    const calme = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    window.scrollTo({ top: Math.max(0, window.pageYOffset + haut - 16), behavior: calme ? 'auto' : 'smooth' });
   }
 
   function monterLesChamps(checkout) {
@@ -587,6 +666,7 @@
       paiement.on('change', (e) => {
         const carte = !!(e.value && e.value.type === 'card');
         const moyen = carte ? 'carte' : 'iban';
+        paiementComplet = !!e.complete;
         montrer('aide-btn', !carte);
         if (carte) fermerAide();
         if (!e.empty) etape(carte ? 'carte_commencee' : 'iban_commence', { moyen });
@@ -670,6 +750,7 @@
         const controle = await actions.validateElements();
         if (controle && (controle.type === 'error' || controle.error)) {
           bouton('pret');
+          montrerLeChampACorriger();
           etape('erreur', { type_erreur: 'champ', code_erreur: 'aucun' });
           return;
         }
@@ -750,7 +831,7 @@
       });
 
       await monterLesChamps(checkout);
-      montrer('attente', false);
+      deplierLesChamps();
       bouton('pret');
       etape('formulaire_affiche');
       track({ event: 'stripe_signup_click', checkoutSessionId: reponse.sessionId });
@@ -761,6 +842,8 @@
   }
 
   soignerLesTextes();
+  modelesSurUneLigne(true);
+  Object.keys(PLACES).forEach(reserverLaPlace);
   brancherAide();
   const btn = $('btn');
   if (btn) btn.addEventListener('click', () => { if (auClic) auClic(); });
