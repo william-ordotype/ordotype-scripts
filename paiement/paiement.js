@@ -37,6 +37,9 @@
   const SESSION_URL = 'https://checkout.ordotype.fr/.netlify/functions/create-checkout-session';
   const ABANDON_URL = 'https://pricing.ordotype.fr/.netlify/functions/notify-webhook';
   const STRIPE_JS = 'https://js.stripe.com/clover/stripe.js';
+  // Clé publique de Stripe, la même que celle du serveur : elle permet d'afficher les
+  // champs sans attendre sa réponse. Si elles diffèrent, celle du serveur est utilisée.
+  const CLE_PUBLIABLE = 'pk_live_51K2AysKEPftl7d7ikrHBvUaOugdnljtnLiepcpyYAEleyKPHTwKYeN6sYZx87W2YD8f1U0czoAqpinOUsbUzZLdu00enzfCHba';
   const STRIPE_TIMEOUT_MS = 8000;
   const ATTEMPT_MAX_MS = 10000;
   const RETRIES = 2;
@@ -103,6 +106,99 @@
       .filter(({ el }) => visible(el))
       .map(({ el }) => (el.textContent.match(/\{[a-z_]+\}/) || [])[0])
       .filter(Boolean);
+  }
+
+  // --- Attente : squelettes ---
+
+  // Même classe que « Mon compte » : couleur, bord et arrondi se règlent dans le Designer.
+  const CLASSE_SQUELETTE = 'compte-v2_squelette';
+  // Longueurs courantes, pour des barres à la taille du texte qui les remplace. Des zéros :
+  // jamais un montant plausible avant celui de la session.
+  const LONGUEURS = {
+    offre: 'Offre Ordotype', mois: '0', remise: '00', montant_jour: '00 €', echeances: 'en janvier et en février',
+    date: '00 janvier 0000', periode: 'mois', duree: '00', montant: '00 €', date_apres: '00 janvier 0000', montant_apres: '00 €'
+  };
+
+  function pulser(el) {
+    try {
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      el.animate([{ opacity: 0.5 }, { opacity: 1 }, { opacity: 0.5 }], { duration: 1200, iterations: Infinity, easing: 'ease-in-out' });
+    } catch (e) { /* navigateur ancien : barres fixes */ }
+  }
+
+  function barre(style, texte) {
+    const el = document.createElement(texte ? 'span' : 'div');
+    el.className = CLASSE_SQUELETTE;
+    el.setAttribute('data-paie-squelette', '');
+    el.setAttribute('aria-hidden', 'true');
+    el.style.cssText = style;
+    if (texte) el.textContent = texte;
+    return el;
+  }
+
+  // Chaque texte à remplir devient une barre de sa taille, bord compris ; remplir() la remplace.
+  function squelettesDesTextes() {
+    remplir(LONGUEURS);
+    modeles.forEach(({ el, texte }) => {
+      if (texte.indexOf('{message}') !== -1 || el.closest('[data-paie="btn"]')) return;
+      const trait = barre('display:inline;height:auto;margin:-1px 0;visibility:visible;color:transparent;user-select:none;'
+        + '-webkit-box-decoration-break:clone;box-decoration-break:clone', el.textContent);
+      el.textContent = '';
+      el.appendChild(trait);
+      pulser(trait);
+    });
+  }
+
+  // Formulaire de Stripe tel qu'il arrive : intitulé, champ IBAN, puis les deux paragraphes
+  // du mandat. L'adresse déjà connue tient dans un cadre.
+  function squeletteDuFormulaire(id, dessiner) {
+    const parent = document.getElementById(id);
+    if (!parent) return;
+    const calque = document.createElement('div');
+    calque.setAttribute('data-paie-squelette', '');
+    calque.setAttribute('aria-hidden', 'true');
+    calque.style.cssText = 'position:absolute;top:0;right:0;bottom:0;left:0;overflow:hidden;pointer-events:none';
+    dessiner((haut, hauteur, largeur) => {
+      calque.appendChild(barre('position:absolute;left:0;top:' + haut + 'px;height:' + hauteur + 'px;width:' + largeur));
+    }, parent.offsetHeight);
+    parent.appendChild(calque);
+    pulser(calque);
+  }
+
+  function dessinerLAttente() {
+    squelettesDesTextes();
+    squeletteDuFormulaire('paie-element-paiement', (trait, hauteur) => {
+      trait(3, 14, '40px');
+      trait(26, 46, '100%');
+      const lignes = (haut, bas) => {
+        for (let y = haut; y + 10 <= bas; y += 17) trait(y, 10, y + 27 > bas ? '45%' : '100%');
+      };
+      lignes(117, 183);
+      lignes(205, hauteur - 4);
+    });
+    squeletteDuFormulaire('paie-element-adresse', (trait, hauteur) => trait(0, hauteur, '100%'));
+    // Le message reste pour les lecteurs d'écran : les barres disent la même chose à l'œil.
+    const attente = $('attente');
+    if (attente) attente.style.cssText = 'position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap';
+  }
+
+  function retirerLeSqueletteDuFormulaire() {
+    Array.prototype.forEach.call(racine.querySelectorAll('.paie_stripe > [data-paie-squelette]'), (el) => {
+      el.parentNode.removeChild(el);
+    });
+  }
+
+  // Rien ne viendra plus remplacer les barres : elles s'effacent sans rendre leur place.
+  function effacerLesSquelettes() {
+    Array.prototype.forEach.call(racine.querySelectorAll('[data-paie-squelette]'), (el) => { el.style.visibility = 'hidden'; });
+  }
+
+  // Le nom de l'offre est connu dès l'arrivée : il n'attend pas la session.
+  function nommerLOffre() {
+    const el = $('nom');
+    if (!el || !offre.nom) return;
+    el.textContent = insecables(offre.nom);
+    el.style.visibility = 'visible';
   }
 
   // --- Mesure et alertes ---
@@ -309,6 +405,7 @@
       report('repli', err, true);
       track({ event: 'checkout_failed', checkout_source: 'paiement', failure_reason: err.name || 'other' });
       montrer('attente-repli', false);
+      effacerLesSquelettes();
       bouton('erreur');
       afficherErreur(null);
       etape('erreur', { type_erreur: 'chargement' });
@@ -430,15 +527,6 @@
 
   let variante = 'essai';
 
-  // Avant la lecture de la session, les modèles (« pendant {duree} mois ») occupent déjà
-  // leur place sans se voir. Plus longs que le texte final, ils prendraient une ligne de trop.
-  function modelesSurUneLigne(oui) {
-    Array.prototype.forEach.call(racine.querySelectorAll('[data-paie^="ligne-"] [data-paie-modele]'), (el) => {
-      el.style.whiteSpace = oui ? 'nowrap' : '';
-      el.style.overflow = oui ? 'hidden' : '';
-    });
-  }
-
   function afficher(session) {
     const lu = lire(session, new Date());
     variante = lu.variante;
@@ -462,7 +550,6 @@
     remplir(lu.valeurs);
     const vides = jetonsVisibles();
     if (vides.length) throw erreurNommee('SessionIllisible', 'Unfilled text: ' + vides.join(' '));
-    modelesSurUneLigne(false);
     racine.setAttribute('data-paie-etat', 'pret');
   }
 
@@ -645,16 +732,22 @@
       emplacements[id].style.overflow = '';
     });
     montrer('attente', false);
+    retirerLeSqueletteDuFormulaire();
     rendreUneFoisStable('paie-element-adresse', 300);
     rendreUneFoisStable('paie-element-paiement', 1000);
   }
 
-  function viderLesChamps() {
-    Object.keys(PLACES).forEach(rendreLaPlace);
+  function retirerLesChamps() {
     Object.keys(emplacements).forEach((id) => {
       if (emplacements[id].parentNode) emplacements[id].parentNode.removeChild(emplacements[id]);
       delete emplacements[id];
     });
+  }
+
+  function viderLesChamps() {
+    Object.keys(PLACES).forEach(rendreLaPlace);
+    retirerLeSqueletteDuFormulaire();
+    retirerLesChamps();
     montrer('groupe-adresse', false);
   }
 
@@ -673,20 +766,14 @@
 
   function monterLesChamps(checkout) {
     return new Promise((resolve, reject) => {
-      const minuteur = setTimeout(() => {
-        reject(erreurNommee('ElementsTimeout', 'Payment fields not ready after ' + ELEMENTS_TIMEOUT_MS + ' ms'));
-      }, ELEMENTS_TIMEOUT_MS);
       const echec = (e) => {
-        clearTimeout(minuteur);
         reject(erreurNommee('ElementsLoadError', ((e && e.error && e.error.message) || 'Payment fields failed to load')));
       };
 
       let attendus = 2;
       const pret = () => {
         attendus -= 1;
-        if (attendus > 0) return;
-        clearTimeout(minuteur);
-        resolve();
+        if (attendus === 0) resolve();
       };
 
       const paiement = checkout.createPaymentElement({
@@ -711,6 +798,39 @@
       adresse.on('loaderror', echec);
       placer(adresse, 'paie-element-adresse');
     });
+  }
+
+  // Le délai part de la session lue : avant, les champs attendent encore le serveur.
+  function attendreLesChamps(champs) {
+    let minuteur;
+    const coupure = new Promise((resolve, reject) => {
+      minuteur = setTimeout(() => {
+        reject(erreurNommee('ElementsTimeout', 'Payment fields not ready after ' + ELEMENTS_TIMEOUT_MS + ' ms'));
+      }, ELEMENTS_TIMEOUT_MS);
+    });
+    const arreter = () => clearTimeout(minuteur);
+    champs.then(arreter, arreter);
+    return Promise.race([champs, coupure]);
+  }
+
+  // Champs posés avant la réponse du serveur : `secret` est une promesse, Stripe charge
+  // ses champs pendant ce temps et lit la session dès qu'elle arrive.
+  function poserLeFormulaire(StripeJs, cle, secret) {
+    const checkout = StripeJs(cle, { locale: 'fr' }).initCheckout({
+      clientSecret: secret,
+      elementsOptions: { appearance: APPARENCE, fonts: POLICES, loader: 'auto' }
+    });
+    checkout.on('change', (session) => {
+      if (repliEnCours || terminee(session)) return;
+      try {
+        afficher(session);
+      } catch (err) {
+        report('session-change', err);
+      }
+    });
+    const champs = monterLesChamps(checkout);
+    champs.catch(() => { /* lu plus tard, par attendreLesChamps */ });
+    return { checkout, champs };
   }
 
   // --- Aide « Où trouver mon IBAN ? » ---
@@ -806,6 +926,7 @@
   async function demarrer() {
     offre = lireOffre();
     if (!offre) return quitter(OFFERS_URL);
+    nommerLOffre();
 
     const retour = $('retour');
     if (retour) retour.setAttribute('href', cheminInterne(offre.retour) ? offre.retour : offre.page);
@@ -813,32 +934,35 @@
     const client = await clientStripe();
     if (!client) return quitter(offre.page);
 
-    // Stripe.js d'abord : s'il est bloqué, aucune session n'est ouverte pour rien.
-    let StripeJs;
+    // Stripe.js, la session et les champs partent ensemble : à la suite, l'attente
+    // s'additionne. Le premier échec mène au repli ; une session déjà ouverte expire seule.
+    let contexte = 'formulaire';
+    const echec = (nom) => (err) => {
+      if (contexte === 'formulaire') contexte = nom;
+      throw err;
+    };
     try {
-      StripeJs = await chargerStripe();
-    } catch (err) {
-      report('stripe-js', err, true);
-      return repli(client, err.name);
-    }
+      let confier;
+      const secret = new Promise((resolve) => { confier = resolve; });
+      const stripe = chargerStripe().catch(echec('stripe-js'));
+      const session = demanderSession(client, true).catch(echec('session'));
+      const pose = stripe.then((StripeJs) => (repliEnCours ? null : poserLeFormulaire(StripeJs, CLE_PUBLIABLE, secret)));
 
-    let reponse;
-    try {
-      reponse = await demanderSession(client, true);
-    } catch (err) {
-      report('session', err, err.name !== 'SessionRefused');
-      return repli(client, err.name);
-    }
-    if (reponse.dejaAbonne) return quitter(offre.page);
-    if (reponse.ailleurs) return quitter(reponse.ailleurs);
-
-    try {
+      const reponse = await Promise.race([session, pose.then(() => session)]);
+      if (reponse.dejaAbonne) return quitter(offre.page);
+      if (reponse.ailleurs) return quitter(reponse.ailleurs);
       if (!reponse.clientSecret || !reponse.publishableKey) throw erreurNommee('SessionIllisible', 'Invalid session payload');
-      const checkout = StripeJs(reponse.publishableKey, { locale: 'fr' }).initCheckout({
-        clientSecret: reponse.clientSecret,
-        elementsOptions: { appearance: APPARENCE, fonts: POLICES, loader: 'auto' }
-      });
-      const charge = await checkout.loadActions();
+
+      let formulaire = await pose;
+      if (reponse.publishableKey === CLE_PUBLIABLE) {
+        confier(reponse.clientSecret);
+      } else {
+        report('cle-publiable', erreurNommee('ClePubliableDifferente', 'Publishable key differs from the server'));
+        retirerLesChamps();
+        formulaire = poserLeFormulaire(await stripe, reponse.publishableKey, reponse.clientSecret);
+      }
+
+      const charge = await formulaire.checkout.loadActions();
       if (charge.type !== 'success') {
         throw erreurNommee('SessionIllisible', (charge.error && charge.error.message) || 'loadActions failed');
       }
@@ -851,29 +975,21 @@
 
       const validation = preparerValidation(actions, reponse.sessionId);
       auClic = validation.valider;
-      checkout.on('change', (session) => {
-        if (terminee(session)) return;
-        try {
-          afficher(session);
-        } catch (err) {
-          report('session-change', err);
-        }
-      });
 
-      await monterLesChamps(checkout);
+      await attendreLesChamps(formulaire.champs);
       deplierLesChamps();
       bouton('pret');
       etape('formulaire_affiche');
       track({ event: 'stripe_signup_click', checkoutSessionId: reponse.sessionId });
     } catch (err) {
-      report('formulaire', err);
+      report(contexte, err, contexte === 'stripe-js' || (contexte === 'session' && err.name !== 'SessionRefused'));
       return repli(client, err.name);
     }
   }
 
   soignerLesTextes();
-  modelesSurUneLigne(true);
   Object.keys(PLACES).forEach(reserverLaPlace);
+  dessinerLAttente();
   brancherAide();
   brancherBouton('btn', () => { if (auClic) auClic(); });
 
