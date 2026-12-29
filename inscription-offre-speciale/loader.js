@@ -61,6 +61,14 @@
     const IS_PARRAINAGE = !IS_WINBACK && ((window.COUNTDOWN_CONFIG || {}).slug === PARRAINAGE_SLUG);
     const PARRAINAGE_SCRIPT = 'inscription-offre-speciale/parrainage-gate.js';
 
+    // Paiement sur Ordotype, à l'essai : page de la liste ET paramètre dans l'adresse.
+    // Le bouton ouvre alors /souscription au lieu de la page de paiement de Stripe.
+    const PAIEMENT_INTEGRE_SLUGS = ['offre-le-club-homedoc'];
+    const PAIEMENT_INTEGRE_SCRIPT = 'inscription-offre-speciale/paiement-integre.js';
+    const IS_PAIEMENT_INTEGRE = !IS_WINBACK && !IS_PARRAINAGE
+        && PAIEMENT_INTEGRE_SLUGS.indexOf((window.COUNTDOWN_CONFIG || {}).slug) !== -1
+        && /[?&]paiement=(integre|carte)(&|$)/.test(window.location.search);
+
     // Scripts to load in order
     const BASE_SCRIPTS = [
         'shared/memberstack-utils.js',
@@ -76,11 +84,14 @@
     // pas par inadvertance un script dont l'absence ne se voit pas (opacity-reveal
     // laisserait le compteur invisible, not-connected-handler laisserait mort le
     // bouton que Memberstack affiche aux visiteurs déconnectés).
-    const GATE_SCRIPT = IS_WINBACK ? WINBACK_SCRIPT : IS_PARRAINAGE ? PARRAINAGE_SCRIPT : null;
+    // Le paiement sur Ordotype garde le compteur de la page : seul le checkout change.
+    const GATE_SCRIPT = IS_WINBACK ? WINBACK_SCRIPT
+        : IS_PARRAINAGE ? PARRAINAGE_SCRIPT
+        : IS_PAIEMENT_INTEGRE ? PAIEMENT_INTEGRE_SCRIPT
+        : null;
+    const REMPLACES = IS_PAIEMENT_INTEGRE ? [CHECKOUT_SCRIPT] : [COUNTDOWN_SCRIPT, CHECKOUT_SCRIPT];
     const scripts = GATE_SCRIPT
-        ? BASE_SCRIPTS
-            .filter((file) => file !== COUNTDOWN_SCRIPT && file !== CHECKOUT_SCRIPT)
-            .concat([GATE_SCRIPT])
+        ? BASE_SCRIPTS.filter((file) => REMPLACES.indexOf(file) === -1).concat([GATE_SCRIPT])
         : BASE_SCRIPTS;
 
     // Set by /inscription/<offer> pages and copied to Memberstack by /membership/mes-informations,
@@ -198,7 +209,7 @@
     async function init() {
         const cmsConfig = window.CMS_CHECKOUT_CONFIG || {};
         const hasStripeCustomer = hasCachedStripeCustomer();
-        // Avec un gate (winback, parrainage), c'est lui qui pilote les deux boutons :
+        // Avec un gate (winback, parrainage, paiement sur Ordotype), c'est lui qui pilote les deux boutons :
         // pas de hold, dont la libération finirait par cliquer le bouton Memberstack natif.
         const release = (hasStripeCustomer && !GATE_SCRIPT) ? holdMemberstackCheckout() : function() {};
 

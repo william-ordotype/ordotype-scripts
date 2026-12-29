@@ -1,0 +1,53 @@
+<!-- Composant Webflow « Paiement » (page /souscription), tel que le script le reçoit. À refaire si le composant change. -->
+<main class="page-wrapper inscr-p_fill" data-paie="ecran" data-paie-etat="chargement"><div class="padding-global"><div class="container-medium"><div class="inscr-p_section"><div class="inscr-p_col"><a class="inscr-p_ordo w-inline-block" href="/"><img class="logo_inscr" src="/logo" alt="Ordotype"></a><div class="inscr-p_duo"><div class="inscr-p_actions"><div><a class="inscr-p_link w-inline-block" data-paie="retour" href="/"><img class="icon-1x1-small" src="/ico/66254ffbec583eef92580c8b.svg" alt="flèche gauche"><div>Retour à l'offre</div></a>
+</div><div><div class="text-size-regular text-color-base-700" data-paie="nom" data-paie-modele="oui">{offre}</div>
+<h1 class="heading-style-h1" data-paie="titre-un-mois" data-paie-modele="oui">Premier mois offert</h1>
+<h1 class="heading-style-h1" data-paie="titre-n-mois" data-paie-modele="oui" hidden="hidden">{mois} premiers mois offerts</h1>
+<h1 class="heading-style-h1" data-paie="titre-remise" data-paie-modele="oui" hidden="hidden">{mois} mois à -{remise} %</h1>
+<h1 class="heading-style-h1" data-paie="titre-simple" hidden="hidden">Votre inscription</h1>
+</div>
+<div role="list"><div class="compte-v2_ligne-bloc" role="listitem" data-paie="ligne-jour"><div class="compte-v2_ligne"><div class="compte-v2_ligne-texte"><div class="flex-horizontal-justify"><div class="compte-v2_ligne-texte"><div class="compte-v2_ligne-titre">Aujourd'hui</div><div class="text-size-small text-color-base-600" data-paie="detail-jour" data-paie-modele="oui" hidden="hidden">puis {echeances}</div>
+</div>
+<div class="compte-v2_prix-montant" data-paie-modele="oui">{montant_jour}</div></div>
+</div></div></div>
+<div class="compte-v2_ligne-bloc" role="listitem" data-paie="ligne-suite"><div class="compte-v2_ligne"><div class="compte-v2_ligne-texte"><div class="flex-horizontal-justify"><div class="compte-v2_ligne-texte"><div class="compte-v2_ligne-titre" data-paie-modele="oui">{date}</div><div class="text-size-small text-color-base-600" data-paie="detail-suite-limitee" data-paie-modele="oui">puis chaque {periode}, pendant {duree} mois</div>
+<div class="text-size-small text-color-base-600" data-paie="detail-suite" data-paie-modele="oui" hidden="hidden">puis chaque {periode}</div>
+</div>
+<div class="compte-v2_offre-valeur" data-paie-modele="oui">{montant}</div></div>
+</div></div></div>
+<div class="compte-v2_ligne-bloc" role="listitem" data-paie="ligne-apres"><div class="compte-v2_ligne"><div class="compte-v2_ligne-texte"><div class="flex-horizontal-justify"><div class="compte-v2_ligne-texte"><div class="compte-v2_ligne-titre" data-paie-modele="oui">À partir du {date_apres}</div><div class="text-size-small text-color-base-600" data-paie-modele="oui">chaque {periode}</div></div>
+<div class="compte-v2_offre-valeur" data-paie-modele="oui">{montant_apres}</div></div>
+</div></div></div>
+</div>
+<div class="text-size-small text-color-base-600">Sans engagement, résiliable à tout moment. TVA comprise.</div></div>
+<div class="inscr-p_card inscr-p_offer" data-paie="carte"><div class="inscr-p_actions"><h2 class="heading-h2-docs" data-paie="titre-iban">Compte à prélever</h2>
+<h2 class="heading-h2-docs" data-paie="titre-moyens" hidden="hidden">Moyen de paiement</h2>
+<div class="paie_stripe" id="paie-element-paiement"><div class="text-size-small text-color-base-600" data-paie="attente">Chargement du formulaire…</div>
+<div class="text-size-small text-color-base-600" data-paie="attente-repli" hidden="hidden">Ouverture de la page de paiement de Stripe…</div>
+</div>
+<div><a class="compte-v2_lien" data-paie="aide-btn" role="button" aria-expanded="false" aria-controls="paie-aide-iban" href="#">Où trouver mon IBAN ?</a>
+<div class="medicaments-warning" id="paie-aide-iban" data-paie="aide" hidden="hidden"><div class="text-size-small">Il est sur votre RIB, à télécharger dans l'application ou sur le site de votre banque. En France, il commence par FR et compte 27 caractères.</div></div>
+</div>
+</div>
+<div class="inscr-p_actions" data-paie="groupe-adresse"><h2 class="heading-h2-docs">Adresse de facturation</h2><div class="paie_stripe" id="paie-element-adresse"></div></div>
+<div class="inscr-p_sep"></div><div class="inscr-p_actions"><div class="omnidoc_alert" data-paie="erreur" role="alert" hidden="hidden"><div class="text-weight-semibold">Votre inscription n'a pas pu être enregistrée</div><div data-paie="erreur-reseau">Rien n'a été débité et vos informations sont conservées. Vérifiez votre connexion, puis réessayez.</div>
+<div data-paie="erreur-refus" data-paie-modele="oui" hidden="hidden">{message} Rien n'a été débité.</div>
+</div>
+<div data-paie="debit-plus-tard"><div class="text-size-regular text-weight-semibold" data-paie-modele="oui">Rien n'est débité avant le {date}.</div><div class="text-size-regular" data-paie-modele="oui">Premier prélèvement : {montant}.</div></div>
+<div data-paie="debit-aujourdhui" hidden="hidden"><div class="text-size-regular text-weight-semibold" data-paie-modele="oui">Premier prélèvement : {montant_jour}, lancé aujourd'hui.</div><div class="text-size-regular" data-paie="debit-suite" data-paie-modele="oui">Puis {montant} {echeances}.</div>
+</div>
+<div class="text-size-small text-color-base-600">Je souscris pour mon activité professionnelle.</div><a class="button is-disabled w-inline-block" data-paie="btn" role="button" aria-disabled="true" href="#"><div class="button_text" data-paie="btn-essai">Démarrer la période d'essai</div>
+<div class="button_text" data-paie="btn-payer" data-paie-modele="oui" hidden="hidden">Payer {montant_jour} et m'abonner</div>
+<div class="button_text" data-paie="btn-encours" hidden="hidden">Enregistrement en cours…</div>
+<div class="button_text" data-paie="btn-reessayer" hidden="hidden">Réessayer</div>
+</a>
+<div class="inscr-p_grid" data-paie="securite"><div class="inscr-p_feat"><img class="icon-1x1-small" src="/ico/65a7f596a733dbc7f3f70f50.svg" alt=""><div>Paiement sécurisé par Stripe</div></div>
+</div>
+<div class="inscr-p_note" data-paie="ne-pas-fermer" hidden="hidden">Ne fermez pas cette page.</div>
+</div>
+</div>
+</div>
+<div class="inscr-p_help"><div class="inscr-p_help-q">Un souci d'inscription ?</div><a class="inscr-p_link w-inline-block" href="mailto:contact@ordotype.fr?subject=Inscription"><img class="icon-1x1-small" src="/ico/65a7f596a733dbc7f3f70f4e.svg" alt="email"><div>contact@ordotype.fr</div></a><a class="inscr-p_link w-inline-block" href="tel:+33676520055"><img class="icon-1x1-small" src="/ico/65a7f596a733dbc7f3f70f15.svg" alt=""><div>+33 6 76 52 00 55</div></a></div>
+<div class="inscr-p_help"><a class="text-size-small" href="/cgu-cgv">CGU / CGV</a><a class="text-size-small" href="/confidentialite">Confidentialité</a></div>
+</div>
+</div></div></div></main>

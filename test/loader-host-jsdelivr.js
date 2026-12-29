@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Chargeurs de la fiche, de l'ordonnance, du conseil patient et de l'accueil :
+ * Chargeurs de la fiche, de l'ordonnance, du conseil patient, de l'accueil et du paiement :
  * leurs scripts viennent de la même adresse jsDelivr que le chargeur lui-même.
  *
  * Si cdn.jsdelivr.net tombe, le plan de sauvetage bascule les balises des
@@ -16,7 +16,7 @@ const path = require('path');
 const { JSDOM, VirtualConsole } = require('jsdom');
 
 const ROOT = path.resolve(__dirname, '..');
-const CHARGEURS = ['pathology/loader.js', 'ordonnances/loader.js', 'conseils-patients/loader.js', 'homepage/loader.js'];
+const CHARGEURS = ['pathology/loader.js', 'ordonnances/loader.js', 'conseils-patients/loader.js', 'homepage/loader.js', 'paiement/loader.js'];
 const CAS = [
     { origine: 'https://cdn.jsdelivr.net', attendu: 'https://cdn.jsdelivr.net' },
     { origine: 'https://fastly.jsdelivr.net', attendu: 'https://fastly.jsdelivr.net' },

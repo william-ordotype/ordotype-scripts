@@ -1,0 +1,450 @@
+#!/usr/bin/env node
+/**
+ * Écran de paiement (/souscription) : montants et dates lus dans la session, bon bouton,
+ * repli sur la page de Stripe, erreurs, mesure sans donnée personnelle.
+ *
+ * Stripe, le serveur et l'horloge sont simulés ; le balisage est celui du composant
+ * Webflow (test/fixtures/paiement-composant.html).
+ *
+ * Usage : node test/paiement-ecran.js
+ */
+const fs = require('fs');
+const path = require('path');
+const assert = require('assert');
+const { JSDOM, VirtualConsole } = require('jsdom');
+
+const ROOT = path.resolve(__dirname, '..');
+const lireFichier = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
+const SCRIPT = lireFichier('paiement/paiement.js');
+const COMPOSANT = lireFichier('test/fixtures/paiement-composant.html');
+const SECRET = 'cs_test_a1b2_secret_NePasDivulguer';
+const SESSION_URL = 'https://checkout.ordotype.fr/.netlify/functions/create-checkout-session';
+
+// jsdom ne navigue pas : les départs sont notés au lieu d'être tentés.
+const TESTABLE = SCRIPT
+  .replace(/window\.location\.href = /g, 'window.__depart = ')
+  .replace(/window\.location\.replace\(/g, 'window.__partir(')
+  .replace(/window\.location\.reload\(/g, 'window.__recharger(');
+
+const OFFRE = {
+  v: 1, mode: 'integre', nom: 'Le Club Test', option: 'offre-speciale',
+  priceId: 'price_test', couponId: 'coupon_test', paymentMethods: ['sepa_debit'],
+  successUrl: 'https://www.ordotype.fr/membership/mes-informations',
+  cancelUrl: 'https://www.ordotype.fr/inscription-offre-speciale/offre-test',
+  page: '/inscription-offre-speciale/offre-test',
+  retour: '/inscription-offre-speciale/offre-test?paiement=integre'
+};
+
+const somme = (n) => ({ amount: String(n), minorUnitsAmount: n });
+const unix = (iso) => Math.floor(Date.parse(iso) / 1000);
+
+/** Session telle que Stripe.js la donne. */
+function session({ du = 0, plein = 3000, remise = 900, pourcent = 30, mois = 13, essai = '2027-01-29T10:00:00Z', type = 'repeating', interval = 'month' } = {}) {
+  return {
+    id: 'cs_test_a1b2', currency: 'eur', minorUnitsAmountDivisor: 100, status: { type: 'open' },
+    total: { total: somme(du) },
+    discountAmounts: remise ? [{ percentOff: pourcent, recurring: type === 'forever' ? { type } : { type, durationInMonths: mois } }] : null,
+    recurring: {
+      interval, intervalCount: 1,
+      dueNext: { subtotal: somme(plein), discount: somme(remise), taxExclusive: somme(0), total: somme(plein - remise) },
+      trial: essai ? { trialEnd: unix(essai) } : null
+    }
+  };
+}
+
+const reponse = (status, body) => ({ ok: status < 400, status, json: () => Promise.resolve(body) });
+const INTEGREE = () => reponse(200, { sessionId: 'cs_test_a1b2', clientSecret: SECRET, publishableKey: 'pk_test_x' });
+const HEBERGEE = () => reponse(200, { sessionId: 'cs_test_repli', url: 'https://checkout.stripe.com/c/pay/cs_test_repli' });
+const pause = (ms = 15) => new Promise((r) => setTimeout(r, ms));
+
+async function ouvrir({
+  offre = OFFRE, donnees = session(), maintenant = '2026-12-29T10:00:00Z', client = 'cus_test',
+  stripeJs = 'ok', repond = (corps) => (corps.integre ? INTEGREE() : HEBERGEE()),
+  validation = () => ({ type: 'success' }), confirmation = () => ({ type: 'success' }), champs = 'ready', loadActions = null
+} = {}) {
+  const erreurs = [];
+  const virtualConsole = new VirtualConsole();
+  virtualConsole.on('jsdomError', (e) => erreurs.push(e.message));
+  const dom = new JSDOM(`<!doctype html><html><head></head><body>${COMPOSANT}</body></html>`, {
+    url: 'https://www.ordotype.fr/souscription', runScripts: 'outside-only', virtualConsole
+  });
+  const w = dom.window;
+  const t = { w, erreurs, departs: [], recharges: 0, demandes: [], rapports: [], paniers: [], ecouteurs: {}, elements: {}, confirmations: 0, session: donnees, stripeDemande: 0 };
+
+  w.eval(`(() => { const D = Date, T = ${Date.parse(maintenant)};
+    window.Date = class extends D { constructor(...a) { if (a.length) super(...a); else super(T); } static now() { return T + (D.now() - ${Date.now()}); } }; })()`);
+  Object.defineProperty(w, '__depart', { set(url) { t.departs.push(String(url)); } });
+  w.__partir = (url) => t.departs.push(String(url));
+  w.__recharger = () => { t.recharges += 1; };
+  if (offre) w.sessionStorage.setItem('ordo-paiement-offre', typeof offre === 'string' ? offre : JSON.stringify(offre));
+  w.OrdoMemberstack = { stripeCustomerId: client, memberId: 'mem_test', email: 'membre@example.org', waitFor: () => Promise.resolve({ stripeCustomerId: client }) };
+  w.$memberstackDom = { getMemberCookie: () => 'jeton-du-membre' };
+  w.OrdoErrorReporter = {
+    report: (c, e) => t.rapports.push(c + ' ' + e.name + ' ' + e.message),
+    reportNetwork: (c, e) => t.rapports.push(c + ' ' + e.name + ' ' + e.message)
+  };
+  w.navigator.sendBeacon = (url) => { t.paniers.push(url); return true; };
+  w.fetch = (url, options) => {
+    const corps = JSON.parse(options.body);
+    t.demandes.push({ url, corps, headers: options.headers });
+    return Promise.resolve().then(() => repond(corps));
+  };
+
+  const element = (nom, options) => {
+    const el = { nom, options, on: (evt, fn) => { el[evt] = fn; }, mount: (bloc) => {
+      el.bloc = bloc;
+      bloc.innerHTML = '<i data-champ="' + nom + '"></i>';
+      setTimeout(() => {
+        if (champs === 'ready') el.ready();
+        else el.loaderror({ error: { message: 'load failed for ' + SECRET } });
+      }, 0);
+    } };
+    t.elements[nom] = el;
+    return el;
+  };
+  const Stripe = (cle, options) => {
+    t.cle = cle;
+    t.options = options;
+    return { initCheckout: (init) => {
+      t.init = init;
+      return {
+        loadActions: () => Promise.resolve(loadActions || { type: 'success', actions: {
+          getSession: () => t.session,
+          validateElements: () => Promise.resolve(validation(t)),
+          confirm: (o) => { t.confirmations += 1; t.optionsConfirm = o; return Promise.resolve().then(() => confirmation(t)); }
+        } }),
+        on: (evt, fn) => { t.ecouteurs[evt] = fn; },
+        createPaymentElement: (o) => element('paiement', o),
+        createBillingAddressElement: (o) => element('adresse', o)
+      };
+    } };
+  };
+  const ajouter = w.document.head.appendChild.bind(w.document.head);
+  w.document.head.appendChild = (noeud) => {
+    if (noeud.tagName !== 'SCRIPT') return ajouter(noeud);
+    t.stripeDemande += 1;
+    assert.strictEqual(noeud.src, 'https://js.stripe.com/clover/stripe.js');
+    setTimeout(() => {
+      if (stripeJs !== 'ok') return noeud.onerror();
+      w.Stripe = Stripe;
+      noeud.onload();
+    }, 0);
+    return noeud;
+  };
+
+  w.eval(TESTABLE);
+  await pause(40);
+  return t;
+}
+
+const $ = (t, nom) => t.w.document.querySelector(`[data-paie="${nom}"]`);
+const vu = (t, nom) => { const el = $(t, nom); return !!el && !el.closest('[hidden]'); };
+const normal = (s) => s.replace(/[\u00a0\u202f]/g, ' ').replace(/\s+/g, ' ').trim();
+/** Texte visible, espaces insécables ramenées à des espaces. */
+function texte(t, nom = 'ecran') {
+  const copie = $(t, nom).cloneNode(true);
+  copie.querySelectorAll('[hidden]').forEach((el) => el.remove());
+  return normal(copie.textContent.replace(/([a-zà-ÿ.€])([A-ZÀ-Ý0-9])/g, '$1 $2'));
+}
+const etapes = (t) => Array.from(t.w.dataLayer || []).filter((e) => e.event === 'paiement_etape').map((e) => e.etape);
+const actif = (t) => $(t, 'btn').getAttribute('aria-disabled') === 'false' && !$(t, 'btn').classList.contains('is-disabled');
+const cliquer = async (t, nom = 'btn') => { $(t, nom).click(); await pause(); };
+
+const cas = [];
+const test = (nom, fn) => cas.push({ nom, fn });
+
+test('0 € aujourd\'hui : mois offert, remise limitée, « Démarrer la période d\'essai »', async () => {
+  const t = await ouvrir();
+  assert.strictEqual($(t, 'ecran').getAttribute('data-paie-etat'), 'pret');
+  assert.strictEqual(texte(t, 'nom'), 'Le Club Test');
+  assert.ok(vu(t, 'titre-un-mois') && !vu(t, 'titre-n-mois') && !vu(t, 'titre-remise') && !vu(t, 'titre-simple'));
+  assert.match(texte(t, 'ligne-jour'), /Aujourd'hui ?0 €/);
+  assert.match(texte(t, 'ligne-suite'), /29 janvier 2027 ?puis chaque mois, pendant 12 mois ?21 €/);
+  assert.match(texte(t, 'ligne-apres'), /À partir du 29 janvier 2028 ?chaque mois ?30 €/);
+  assert.strictEqual(texte(t, 'debit-plus-tard'), 'Rien n\'est débité avant le 29 janvier 2027. Premier prélèvement : 21 €.');
+  assert.ok(!vu(t, 'debit-aujourdhui'));
+  assert.strictEqual(texte(t, 'btn'), 'Démarrer la période d\'essai');
+  assert.ok(actif(t));
+  assert.match(texte(t), /Je souscris pour mon activité professionnelle\./);
+  assert.ok(!vu(t, 'attente') && !vu(t, 'erreur'));
+  assert.deepStrictEqual(t.erreurs, []);
+});
+
+test('un montant dû aujourd\'hui : le bouton porte ce montant, le premier prélèvement aussi', async () => {
+  const t = await ouvrir({
+    maintenant: '2027-01-04T10:00:00Z',
+    donnees: session({ du: 1500, remise: 1500, pourcent: 50, mois: 3, essai: null })
+  });
+  assert.strictEqual(texte(t, 'titre-remise'), '3 mois à -50 %');
+  assert.match(texte(t, 'ligne-jour'), /Aujourd'hui ?puis en février et en mars ?15 €/);
+  assert.ok(!vu(t, 'ligne-suite'));
+  assert.match(texte(t, 'ligne-apres'), /À partir du 4 avril 2027 ?chaque mois ?30 €/);
+  assert.strictEqual(texte(t, 'debit-aujourdhui'), 'Premier prélèvement : 15 €, lancé aujourd\'hui. Puis 15 € en février et en mars.');
+  assert.ok(!vu(t, 'debit-plus-tard'));
+  assert.strictEqual(texte(t, 'btn'), 'Payer 15 € et m\'abonner');
+});
+
+test('autres offres : plusieurs mois offerts, remise sans fin, sans remise, centimes, 1er du mois', async () => {
+  let t = await ouvrir({ donnees: session({ essai: '2027-06-29T10:00:00Z', mois: 18 }) });
+  assert.strictEqual(texte(t, 'titre-n-mois'), '6 premiers mois offerts');
+  assert.match(texte(t, 'ligne-suite'), /pendant 12 mois/);
+  t = await ouvrir({ donnees: session({ type: 'forever' }) });
+  assert.ok(vu(t, 'detail-suite') && !vu(t, 'detail-suite-limitee') && !vu(t, 'ligne-apres'));
+  t = await ouvrir({ donnees: session({ du: 3000, remise: 0, essai: null }) });
+  assert.ok(vu(t, 'titre-simple') && vu(t, 'ligne-suite') && !vu(t, 'ligne-apres'));
+  assert.match(texte(t, 'ligne-suite'), /29 janvier 2027 ?puis chaque mois ?30 €/);
+  assert.strictEqual(texte(t, 'debit-aujourdhui'), 'Premier prélèvement : 30 €, lancé aujourd\'hui.');
+  t = await ouvrir({ maintenant: '2027-01-01T10:00:00Z', donnees: session({ plein: 2990, remise: 897, essai: '2027-02-01T10:00:00Z' }) });
+  assert.strictEqual(texte(t, 'debit-plus-tard'), 'Rien n\'est débité avant le 1er février 2027. Premier prélèvement : 20,93 €.');
+});
+
+test('« obligation de paiement » nulle part, aucun jeton ni secret à l\'écran', async () => {
+  const interdit = /obligation\s+de\s+paiement/i;
+  for (const f of ['paiement/paiement.js', 'paiement/loader.js', 'inscription-offre-speciale/paiement-integre.js', 'test/fixtures/paiement-composant.html']) {
+    assert.ok(!interdit.test(lireFichier(f)), f);
+  }
+  for (const donnees of [session(), session({ du: 1500, remise: 1500, pourcent: 50, mois: 3, essai: null })]) {
+    const t = await ouvrir({ donnees });
+    const page = t.w.document.body.textContent;
+    assert.ok(!interdit.test(page));
+    assert.ok(!/\{[a-z_]+\}/.test(texte(t)), texte(t));
+    assert.ok(!t.w.document.documentElement.outerHTML.includes(SECRET));
+  }
+});
+
+test('les signes « : », « ? » et « € » ne passent jamais seuls à la ligne', async () => {
+  const t = await ouvrir();
+  assert.ok(!/ [:?%€]/.test($(t, 'ecran').textContent), 'espace simple avant un signe');
+  assert.ok($(t, 'debit-plus-tard').textContent.includes('prélèvement\u00a0: 21\u00a0€'));
+});
+
+test('demande au serveur : offre de la page, jeton du membre, session intégrée', async () => {
+  const t = await ouvrir();
+  assert.strictEqual(t.demandes.length, 1);
+  const { url, corps, headers } = t.demandes[0];
+  assert.strictEqual(url, SESSION_URL);
+  assert.strictEqual(headers.Authorization, 'Bearer jeton-du-membre');
+  assert.deepStrictEqual(corps, {
+    stripeCustomerId: 'cus_test', priceId: 'price_test', couponId: 'coupon_test',
+    successUrl: OFFRE.successUrl, cancelUrl: OFFRE.cancelUrl, payment_method_types: ['sepa_debit'], integre: true
+  });
+  assert.strictEqual(t.init.clientSecret, SECRET);
+  assert.strictEqual(t.cle, 'pk_test_x');
+});
+
+test('mode carte : demande et titre adaptés, aide IBAN masquée quand la carte est choisie', async () => {
+  const t = await ouvrir({ offre: Object.assign({}, OFFRE, { mode: 'carte' }) });
+  assert.strictEqual(t.demandes[0].corps.integre, 'carte');
+  assert.ok(vu(t, 'titre-moyens') && !vu(t, 'titre-iban') && vu(t, 'aide-btn'));
+  t.elements.paiement.change({ empty: true, complete: false, value: { type: 'card' } });
+  assert.ok(!vu(t, 'aide-btn'));
+  t.elements.paiement.change({ empty: false, complete: true, value: { type: 'card' } });
+  assert.deepStrictEqual(etapes(t).slice(-2), ['carte_commencee', 'carte_complete']);
+});
+
+test('parcours réussi : étapes mesurées, page de retour, aucune donnée personnelle', async () => {
+  const t = await ouvrir();
+  const change = (e) => t.elements.paiement.change(Object.assign({ value: { type: 'sepa_debit' } }, e));
+  change({ empty: true, complete: false });
+  change({ empty: false, complete: false });
+  change({ empty: false, complete: false });
+  change({ empty: false, complete: true });
+  await cliquer(t);
+  assert.deepStrictEqual(etapes(t), ['formulaire_affiche', 'iban_commence', 'iban_complet', 'bouton_clique', 'reussite']);
+  assert.strictEqual(JSON.stringify(t.optionsConfirm), '{"redirect":"if_required"}');
+  assert.deepStrictEqual(t.departs, ['https://www.ordotype.fr/membership/mes-informations?ordo_checkout=cs_test_a1b2']);
+  assert.strictEqual(t.w.sessionStorage.getItem('ordo-paiement-offre'), null);
+  const clics = t.w.dataLayer.filter((e) => e.event === 'stripe_signup_click');
+  assert.strictEqual(clics.length, 1);
+  assert.strictEqual(clics[0].checkoutSessionId, 'cs_test_a1b2');
+  const mesures = JSON.stringify(t.w.dataLayer);
+  for (const prive of [SECRET, 'cus_test', 'mem_test', 'membre@example.org', 'jeton-du-membre']) assert.ok(!mesures.includes(prive), prive);
+  await cliquer(t);
+  assert.strictEqual(t.confirmations, 1, 'un second clic ne valide pas deux fois');
+});
+
+test('le bouton Webflow est un lien : Espace le déclenche, l\'adresse ne change pas, inactif il ne fait rien', async () => {
+  const t = await ouvrir();
+  const btn = $(t, 'btn');
+  const avant = t.w.location.href;
+  btn.setAttribute('aria-disabled', 'true');
+  await cliquer(t);
+  assert.strictEqual(t.confirmations, 0);
+  btn.setAttribute('aria-disabled', 'false');
+  const espace = new t.w.KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+  btn.dispatchEvent(espace);
+  await pause();
+  assert.ok(espace.defaultPrevented);
+  assert.strictEqual(t.confirmations, 1);
+  assert.strictEqual(t.w.location.href, avant);
+});
+
+test('pendant l\'enregistrement : bouton bloqué, « Ne fermez pas cette page. »', async () => {
+  let finir;
+  const t = await ouvrir({ confirmation: () => new Promise((r) => { finir = r; }) });
+  await cliquer(t);
+  assert.ok(!actif(t));
+  assert.strictEqual(texte(t, 'btn'), 'Enregistrement en cours…');
+  assert.ok(vu(t, 'ne-pas-fermer') && !vu(t, 'securite'));
+  finir({ type: 'success' });
+  await pause();
+  assert.strictEqual(t.departs.length, 1);
+});
+
+test('champ incomplet : Stripe l\'écrit sous le champ, rien n\'est validé, le bouton revient', async () => {
+  const t = await ouvrir({ validation: () => ({ type: 'error', error: { message: 'IBAN incomplet' } }) });
+  const defilements = [];
+  t.w.scrollTo = (o) => defilements.push(o.top);
+  // Sur téléphone, les champs sont au-dessus de l'écran quand on touche le bouton.
+  const placeEn = (id, haut) => { t.w.document.getElementById(id).parentNode.getBoundingClientRect = () => ({ top: haut }); };
+  t.w.pageYOffset = 900;
+  placeEn('paie-element-paiement', -500);
+  placeEn('paie-element-adresse', -100);
+  await cliquer(t);
+  assert.deepStrictEqual(defilements, [384], 'retour sur l\'IBAN');
+  t.elements.paiement.change({ complete: true, empty: false, value: { type: 'sepa_debit' } });
+  await cliquer(t);
+  assert.deepStrictEqual(defilements, [384, 784], 'IBAN complet : retour sur l\'adresse');
+  placeEn('paie-element-adresse', 60);
+  await cliquer(t);
+  assert.strictEqual(defilements.length, 2, 'champ déjà visible : la page ne bouge pas');
+  assert.strictEqual(t.confirmations, 0);
+  assert.ok(!vu(t, 'erreur'));
+  assert.strictEqual(texte(t, 'btn'), 'Démarrer la période d\'essai');
+  assert.ok(actif(t));
+});
+
+test('refus : message de Stripe, « Réessayer », puis réussite', async () => {
+  const t = await ouvrir({
+    confirmation: (x) => (x.confirmations === 1 ? { type: 'error', error: { code: 'paymentFailed', message: 'Votre carte a été refusée.' } } : { type: 'success' })
+  });
+  // Le message est sous l'écran : la page y descend.
+  const defilements = [];
+  t.w.scrollTo = (o) => defilements.push(o.top);
+  t.w.pageYOffset = 200;
+  $(t, 'erreur').getBoundingClientRect = () => ({ top: 924, bottom: 1069 });
+  await cliquer(t);
+  assert.deepStrictEqual(defilements, [1108], 'retour sur le message');
+  assert.ok(vu(t, 'erreur') && vu(t, 'erreur-refus') && !vu(t, 'erreur-reseau'));
+  assert.strictEqual(texte(t, 'erreur-refus'), 'Votre carte a été refusée. Rien n\'a été débité.');
+  assert.strictEqual(texte(t, 'btn'), 'Réessayer');
+  t.ecouteurs.change(t.session);
+  assert.strictEqual(texte(t, 'erreur-refus'), 'Votre carte a été refusée. Rien n\'a été débité.', 'le message survit à une mise à jour de la session');
+  await cliquer(t);
+  assert.ok(!vu(t, 'erreur'));
+  assert.strictEqual(t.departs.length, 1);
+});
+
+test('panne de réseau : message clair ; si Stripe a tout de même enregistré, page de retour', async () => {
+  const panne = () => { throw new TypeError('Failed to fetch'); };
+  let t = await ouvrir({ confirmation: panne });
+  await cliquer(t);
+  assert.ok(vu(t, 'erreur-reseau') && !vu(t, 'erreur-refus'));
+  assert.strictEqual(texte(t, 'btn'), 'Réessayer');
+  assert.strictEqual(t.departs.length, 0);
+  t = await ouvrir({ confirmation: (x) => { x.session = Object.assign({}, x.session, { status: { type: 'complete' } }); return panne(); } });
+  await cliquer(t);
+  assert.strictEqual(t.departs.length, 1);
+  assert.ok(!vu(t, 'erreur'));
+});
+
+test('session expirée au clic : la page se recharge pour en ouvrir une neuve', async () => {
+  const t = await ouvrir();
+  t.session = Object.assign({}, t.session, { status: { type: 'expired' } });
+  await cliquer(t);
+  assert.strictEqual(t.recharges, 1);
+  assert.strictEqual(t.confirmations, 0);
+});
+
+test('la place du formulaire est gardée jusqu\'à ce que la taille des champs soit stable', async () => {
+  const t = await ouvrir();
+  const bloc = t.w.document.getElementById('paie-element-paiement');
+  assert.ok(vu(t, 'groupe-adresse'));
+  assert.strictEqual(t.elements.paiement.bloc.style.height, '', 'champ déplié dès qu\'il est prêt');
+  assert.match(bloc.style.height, /^\d+px$/);
+  assert.strictEqual(t.w.document.getElementById('paie-element-adresse').style.height, '96px');
+  await pause(1200);
+  assert.strictEqual(bloc.style.height, '');
+  assert.strictEqual(bloc.style.overflow, '');
+  assert.strictEqual(t.w.document.getElementById('paie-element-adresse').style.height, '');
+});
+
+test('Stripe.js bloqué : page de Stripe, sans session intégrée ouverte pour rien', async () => {
+  const t = await ouvrir({ stripeJs: 'bloqué' });
+  assert.strictEqual(t.demandes.length, 1);
+  assert.ok(!('integre' in t.demandes[0].corps));
+  assert.ok(!t.demandes[0].headers.Authorization);
+  assert.deepStrictEqual(t.departs, ['https://checkout.stripe.com/c/pay/cs_test_repli']);
+  assert.strictEqual(t.paniers.length, 1);
+  assert.ok(vu(t, 'attente-repli') && !vu(t, 'attente'));
+  assert.deepStrictEqual(etapes(t), ['repli']);
+});
+
+test('session intégrée refusée, champs en panne ou session illisible : page de Stripe', async () => {
+  const sansRecurrence = session();
+  delete sansRecurrence.recurring;
+  for (const options of [
+    { repond: (c) => (c.integre ? reponse(503, { error: 'integre_indisponible' }) : HEBERGEE()) },
+    { champs: 'loaderror' },
+    { loadActions: { type: 'error', error: { message: 'No such session ' + SECRET } } },
+    { donnees: sansRecurrence }
+  ]) {
+    const t = await ouvrir(options);
+    assert.deepStrictEqual(t.departs, ['https://checkout.stripe.com/c/pay/cs_test_repli']);
+    assert.strictEqual(t.w.document.querySelectorAll('[data-champ]').length, 0);
+    assert.strictEqual($(t, 'ecran').getAttribute('data-paie-etat'), 'chargement');
+    assert.ok(!JSON.stringify(t.rapports).includes('secret_'), JSON.stringify(t.rapports));
+  }
+});
+
+test('repli en panne lui aussi : erreur et « Réessayer », qui recharge la page', async () => {
+  const t = await ouvrir({ repond: () => reponse(502, { error: 'panne' }) });
+  assert.ok(vu(t, 'erreur') && vu(t, 'erreur-reseau') && !vu(t, 'attente-repli'));
+  assert.strictEqual(texte(t, 'btn'), 'Réessayer');
+  assert.strictEqual(t.departs.length, 0);
+  await cliquer(t);
+  assert.strictEqual(t.recharges, 1);
+});
+
+test('déjà abonné : retour à la page de l\'offre ; client en autre devise : sa page', async () => {
+  let t = await ouvrir({ repond: () => reponse(409, { error: 'x', reason: 'x', eligible: false }) });
+  assert.deepStrictEqual(t.departs, [OFFRE.page]);
+  t = await ouvrir({ repond: () => reponse(200, { reason: 'currency_mismatch', redirectUrl: 'https://www.ordotype.fr/offre-suisse' }) });
+  assert.deepStrictEqual(t.departs, ['https://www.ordotype.fr/offre-suisse']);
+});
+
+test('sans offre déposée, ou offre douteuse : page des offres, rien n\'est demandé', async () => {
+  for (const offre of [null, 'pas du JSON', Object.assign({}, OFFRE, { page: '//exemple.org' }), Object.assign({}, OFFRE, { priceId: '' })]) {
+    const t = await ouvrir({ offre });
+    assert.deepStrictEqual(t.departs, ['/nos-offres']);
+    assert.strictEqual(t.demandes.length + t.stripeDemande, 0);
+  }
+  const t = await ouvrir({ client: null });
+  assert.deepStrictEqual(t.departs, [OFFRE.page]);
+});
+
+test('« Retour à l\'offre » et aide « Où trouver mon IBAN ? »', async () => {
+  const t = await ouvrir();
+  assert.strictEqual($(t, 'retour').getAttribute('href'), OFFRE.retour);
+  assert.ok(!vu(t, 'aide'));
+  await cliquer(t, 'aide-btn');
+  assert.ok(vu(t, 'aide'));
+  assert.strictEqual($(t, 'aide-btn').getAttribute('aria-expanded'), 'true');
+  await cliquer(t, 'aide-btn');
+  assert.ok(!vu(t, 'aide'));
+});
+
+(async () => {
+  let echecs = 0;
+  for (const { nom, fn } of cas) {
+    try {
+      await fn();
+      console.log('ok   ' + nom);
+    } catch (e) {
+      echecs += 1;
+      console.log('ÉCHEC ' + nom + '\n     ' + (e.message || e).split('\n').slice(0, 8).join('\n     '));
+    }
+  }
+  console.log(`${cas.length - echecs}/${cas.length}`);
+  process.exit(echecs ? 1 : 0);
+})();
