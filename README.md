@@ -103,7 +103,9 @@ ordotype-scripts/
 │   └── countdown.js
 ├── paiement/              # Payment page on ordotype.fr (Stripe Checkout Sessions, ui_mode custom)
 │   ├── loader.js
-│   └── paiement.js
+│   ├── paiement.js
+│   ├── garde.js             # Inlined in the page head: opens Stripe's page if paiement.js never starts
+│   └── tirage.js            # Inlined in the pages leading to payment: share of members paying on ordotype.fr
 ├── probleme-de-paiement/  # Payment problem page (past-due accounts, SEPA only)
 │   ├── access-guard.js
 │   └── loader.js
