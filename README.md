@@ -1662,7 +1662,7 @@ of the member's last unpaid on-site session and goes there. Nothing found, or no
 
 ### Tests
 
-`test/paiement-ecran.js`, `test/paiement-ecran-visible.js` (same cases, our fields shown before the script),
+`test/paiement-ecran.js`, `test/paiement-garde.js`, `test/paiement-tirage.js`,
 `test/paiement-aiguillage.js`. `test/fixtures/paiement-composant.html` is a copy of the
 Webflow component: refresh it when the component changes.
 
