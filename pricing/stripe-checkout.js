@@ -464,11 +464,37 @@
         + HOLD_MAX_MS + ' ms after the click (' + held.option + ')'));
     }
 
+    // Une part des membres paie sur Ordotype : le tirage est écrit dans la page
+    // (paiement/tirage.js). Les sessions de Stripe sont demandées quand même : leur réponse
+    // dit si le membre est déjà abonné. Sans tirage, ou si le dépôt échoue : page de Stripe.
+    var tirageMesure = false;
+    function goToOrdotype(option) {
+      var offer = OFFERS[option];
+      var tirage = window.OrdoPaiementTirage ? window.OrdoPaiementTirage({
+        priceId: offer.priceId,
+        couponId: offer.couponId,
+        cancelUrl: comebackBaseUrl + offer.stash,
+        paymentMethods: paymentMethods,
+        devise: pageCurrency
+      }) : null;
+      if (!tirage) return false;
+      if (tirage.raison === 'seau' && !tirageMesure) {
+        tirageMesure = true;
+        track({ event: 'paiement_etape', etape: 'tirage', raison: tirage.groupe, option: option });
+      }
+      if (!tirage.deposer()) return false;
+      isRedirecting = true;
+      showWaiting(option);
+      window.location.href = '/souscription';
+      return true;
+    }
+
     function onStripeClick(option) {
       return function(e) {
         e.preventDefault();
         // Double-click prevention, y compris pendant l'attente des sessions.
         if (isRedirecting || heldClick) return;
+        if (goToOrdotype(option)) return;
         if (sessions) {
           goToCheckout(option);
           return;
@@ -569,6 +595,8 @@
           rempla: { id: data.sessionId2, url: data.url2 }
         };
       } catch (err) {
+        // Déjà parti payer sur Ordotype : quitter la page a coupé la demande.
+        if (isRedirecting) return;
         console.error('[StripeCheckout] Fetch error:', err);
         if (window.OrdoErrorReporter) OrdoErrorReporter.report('StripeCheckout (pricing)', err);
         var reason = checkoutFailureReason(err);

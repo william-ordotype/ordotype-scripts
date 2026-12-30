@@ -47,6 +47,7 @@
   const SESSION_URL = 'https://checkout.ordotype.fr/.netlify/functions/create-checkout-session';
   const REPRISE_URL = 'https://checkout.ordotype.fr/.netlify/functions/reprise-paiement';
   const REPRISE_MAX_MS = 3000;
+  const PAGES_DE_REPRISE = /^\/(inscription-offre-speciale\/[a-z0-9-]+|inscription-non-terminee\/(praticien|rempla)-sepa)$/;
   const ABANDON_URL = 'https://pricing.ordotype.fr/.netlify/functions/notify-webhook';
   const BALISE_URL = 'https://webhooks.ordotype.fr/.netlify/functions/client-beacon';
   const STRIPE_JS = 'https://js.stripe.com/clover/stripe.js';
@@ -374,7 +375,7 @@
       .then((rep) => (rep.ok ? rep.json() : null))
       .then((data) => {
         const page = data && data.page;
-        return typeof page === 'string' && /^\/inscription-offre-speciale\/[a-z0-9-]+$/.test(page) ? page : null;
+        return typeof page === 'string' && PAGES_DE_REPRISE.test(page) ? page : null;
       })
       .catch(() => null);
     return Promise.race([chercher, new Promise((resolve) => setTimeout(resolve, REPRISE_MAX_MS, null))]);
@@ -507,7 +508,11 @@
   // puis remplacés par ceux de la session. Le bouton attend toujours la session. À tenir à
   // jour avec Stripe : un écart est corrigé à l'écran et signalé (« MontantsDifferents »).
   const OFFRES_CONNUES = {
-    'price_1R2CIyKEPftl7d7iPflK6YQN|xmqd2shA': { plein: 3000, remise: 900, pourcent: 30, moisDeRemise: 13, moisOfferts: 1 }
+    'price_1R2CIyKEPftl7d7iPflK6YQN|xmqd2shA': { plein: 3000, remise: 900, pourcent: 30, moisDeRemise: 13, moisOfferts: 1 },
+    // Gratuites par leur code promo, sans période d'essai chez Stripe. `moisDeRemise: null` :
+    // la première facture seulement.
+    'price_1R2YXmKEPftl7d7i0KUuy1bP|y9oEPETj': { plein: 3000, remise: 0, pourcent: 100, moisDeRemise: null },
+    'price_1REohrKEPftl7d7iemVKnl9Y|IJqN4FxB': { plein: 3000, remise: 3000, pourcent: 100, moisDeRemise: 6 }
   };
 
   // Même forme que la session de Stripe, pour passer par la même lecture.
@@ -519,12 +524,17 @@
       currency: 'eur',
       minorUnitsAmountDivisor: 100,
       total: { total: somme(0) },
-      discountAmounts: [{ percentOff: connue.pourcent, recurring: { type: 'repeating', durationInMonths: connue.moisDeRemise } }],
+      discountAmounts: [{
+        percentOff: connue.pourcent,
+        recurring: connue.moisDeRemise ? { type: 'repeating', durationInMonths: connue.moisDeRemise } : null
+      }],
       recurring: {
         interval: 'month',
         intervalCount: 1,
         dueNext: { subtotal: somme(connue.plein), discount: somme(connue.remise), total: somme(connue.plein - connue.remise) },
-        trial: { trialEnd: Math.floor(ajouterMois(new Date(), connue.moisOfferts).getTime() / 1000) }
+        trial: connue.moisOfferts
+          ? { trialEnd: Math.floor(ajouterMois(new Date(), connue.moisOfferts).getTime() / 1000) }
+          : null
       }
     };
   }
@@ -583,6 +593,17 @@
     return avecEn.slice(0, -1).join(', ') + ' et ' + avecEn[avecEn.length - 1];
   }
 
+  // Mois gratuits d'un code promo de 100 %, arrondis à la facture entière. Stripe ne donne
+  // alors aucune date : sans essai, `trial` et `billingCycleAnchor` sont vides, et la
+  // « prochaine échéance » vaut 0 € tant que le code dure. 0 si le code ne s'arrête jamais.
+  function moisParCodePromo(session, parPeriode) {
+    const total = (session.discountAmounts || []).filter((r) => r && r.percentOff === 100)[0];
+    if (!total) return 0;
+    if (!total.recurring) return parPeriode;
+    if (total.recurring.type !== 'repeating') return 0;
+    return Math.ceil(total.recurring.durationInMonths / parPeriode) * parPeriode;
+  }
+
   /**
    * Tout ce que l'écran affiche, tiré de la session et de rien d'autre.
    * `variante` : 'essai' (0 € aujourd'hui) ou 'payer' (un montant est dû aujourd'hui).
@@ -607,18 +628,21 @@
     const moisDeRemise = remise && remise.recurring.type === 'repeating' ? remise.recurring.durationInMonths : null;
 
     const finEssai = recurrent.trial && recurrent.trial.trialEnd ? new Date(recurrent.trial.trialEnd * 1000) : null;
-    const moisOfferts = finEssai ? Math.round((finEssai - maintenant) / 86400000 / JOURS_PAR_MOIS) : 0;
+    const moisGratuits = du === 0 && !finEssai ? moisParCodePromo(session, parPeriode) : 0;
+    const moisOfferts = finEssai ? Math.round((finEssai - maintenant) / 86400000 / JOURS_PAR_MOIS) : moisGratuits;
 
     const valeurs = {
       offre: offre.nom,
       periode: recurrent.interval === 'year' ? 'an' : 'mois',
       montant_jour: f.montant(du),
-      montant: f.montant(montant),
+      montant: f.montant(moisGratuits ? plein : montant),
       montant_apres: f.montant(plein)
     };
 
     if (du === 0) {
-      const premier = finEssai || (suivant.billingCycleAnchor ? new Date(suivant.billingCycleAnchor * 1000) : null);
+      const premier = finEssai
+        || (moisGratuits ? ajouterMois(maintenant, moisGratuits) : null)
+        || (suivant.billingCycleAnchor ? new Date(suivant.billingCycleAnchor * 1000) : null);
       if (!premier) throw erreurNommee('SessionIllisible', 'Session without first payment date');
       // La remise court dès l'inscription, mois offerts compris.
       const duree = moisDeRemise === null ? null : moisDeRemise - moisOfferts;

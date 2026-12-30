@@ -355,9 +355,22 @@
         track({ event: 'offer_from_url', option: option, offer: fromUrl.slug });
     }
 
-    // Nouvel inscrit d'une offre payée sur Ordotype. Sans laisser cette page dans
-    // l'historique : un « retour » y relancerait le paiement.
-    if (stripeCustomerId && !serverOffer && passerASouscription()) {
+    // Offres praticien : une part des membres paie sur Ordotype. Le tirage est écrit dans la
+    // page (paiement/tirage.js) ; sans lui, ou si le dépôt échoue, parcours habituel.
+    function tireePourOrdotype() {
+        var tirage = window.OrdoPaiementTirage
+            ? window.OrdoPaiementTirage({ priceId: config.priceId, couponId: config.couponId, cancelUrl: cancelUrl, paymentMethods: paymentMethods })
+            : null;
+        // Pas de mesure ici : la page part avant l'arrivée de GTM. Chaque groupe ouvre une session
+        // de Stripe par visite, c'est elle qui se compte.
+        return !!tirage && tirage.deposer();
+    }
+
+    // Offre payée sur Ordotype. Sans laisser cette page dans l'historique : un « retour » y
+    // relancerait le paiement.
+    if (stripeCustomerId && !serverOffer && (passerASouscription() || tireePourOrdotype())) {
+        // Session de Stripe déjà demandée par la page : inutile, sans rejet non traité.
+        if (window.__checkoutSessionPromise) window.__checkoutSessionPromise.catch(function() {});
         console.log(PREFIX, 'Paiement sur Ordotype:', SOUSCRIPTION);
         window.location.replace(SOUSCRIPTION);
         return;

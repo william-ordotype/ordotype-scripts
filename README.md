@@ -103,7 +103,9 @@ ordotype-scripts/
 │   └── countdown.js
 ├── paiement/              # Payment page on ordotype.fr (Stripe Checkout Sessions, ui_mode custom)
 │   ├── loader.js
-│   └── paiement.js
+│   ├── paiement.js
+│   ├── garde.js             # Inlined in the page head: opens Stripe's page if paiement.js never starts
+│   └── tirage.js            # Inlined in the pages leading to payment: share of members paying on ordotype.fr
 ├── probleme-de-paiement/  # Payment problem page (past-due accounts, SEPA only)
 │   ├── access-guard.js
 │   └── loader.js
@@ -1660,7 +1662,7 @@ of the member's last unpaid on-site session and goes there. Nothing found, or no
 
 ### Tests
 
-`test/paiement-ecran.js`, `test/paiement-ecran-visible.js` (same cases, our fields shown before the script),
+`test/paiement-ecran.js`, `test/paiement-garde.js`, `test/paiement-tirage.js`,
 `test/paiement-aiguillage.js`. `test/fixtures/paiement-composant.html` is a copy of the
 Webflow component: refresh it when the component changes.
 

@@ -6,9 +6,7 @@
  * Stripe, le serveur et l'horloge sont simulés ; le balisage est celui du composant
  * Webflow (test/fixtures/paiement-composant.html).
  *
- * Usage : node test/paiement-ecran.js            page telle que dans la fixture
- *         node test/paiement-ecran-visible.js    page où nos champs sont affichés d'emblée
- * Le script doit donner le même écran sur les deux : il ne part pas en même temps que la page.
+ * Usage : node test/paiement-ecran.js
  */
 const fs = require('fs');
 const path = require('path');
@@ -19,7 +17,6 @@ const ROOT = path.resolve(__dirname, '..');
 const lireFichier = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
 const SCRIPT = lireFichier('paiement/paiement.js');
 const COMPOSANT = lireFichier('test/fixtures/paiement-composant.html');
-const VISIBLE = process.argv[2] === 'visible';
 const SECRET = 'cs_test_a1b2_secret_NePasDivulguer';
 const SESSION_URL = 'https://checkout.ordotype.fr/.netlify/functions/create-checkout-session';
 
@@ -61,13 +58,6 @@ const INTEGREE = (adresse = null) => reponse(200, { sessionId: 'cs_test_a1b2', c
 const HEBERGEE = () => reponse(200, { sessionId: 'cs_test_repli', url: 'https://checkout.stripe.com/c/pay/cs_test_repli' });
 const pause = (ms = 15) => new Promise((r) => setTimeout(r, ms));
 
-/** Page où nos champs sont affichés avant le script, et les blocs de Stripe masqués. */
-function champsAffiches(doc) {
-  const montre = (sel, oui) => doc.querySelectorAll(sel).forEach((el) => el.toggleAttribute('hidden', !oui));
-  montre('[data-paie^="champs-"], [data-paie="mandat"], [data-paie="adresse-main"]', true);
-  montre('#paie-element-paiement, #paie-element-adresse, [data-paie="bloc-ville"], [data-paie="bloc-pays"]', false);
-}
-
 async function ouvrir({
   offre = OFFRE, donnees = session(), maintenant = '2026-12-29T10:00:00Z', client = 'cus_test',
   delai = 0, stripeJs = 'ok', stripeLent = 0, attente = 40, repond = (corps) => (corps.integre ? INTEGREE(connue) : HEBERGEE()),
@@ -81,7 +71,6 @@ async function ouvrir({
     url: 'https://www.ordotype.fr/souscription', runScripts: 'outside-only', virtualConsole
   });
   const w = dom.window;
-  if (VISIBLE) champsAffiches(w.document);
   // Sans nos champs : la page d'avant, et l'écran de la carte.
   if (!champsPage) w.document.querySelectorAll('[data-paie^="champs-"], [data-paie="mandat"]').forEach((el) => el.remove());
   // Composant d'avant le champ d'adresse unique : un navigateur ou une page peut l'avoir encore.
@@ -245,6 +234,45 @@ test('autres offres : plusieurs mois offerts, remise sans fin, sans remise, cent
   assert.strictEqual(texte(t, 'debit-aujourdhui'), 'Premier prélèvement : 30 €, lancé aujourd\'hui.');
   t = await ouvrir({ maintenant: '2027-01-01T10:00:00Z', donnees: session({ plein: 2990, remise: 897, essai: '2027-02-01T10:00:00Z' }) });
   assert.strictEqual(texte(t, 'debit-plus-tard'), 'Rien n\'est débité avant le 1er février 2027. Premier prélèvement : 20,93 €.');
+});
+
+// Formes lues dans de vraies sessions du Stripe de test : un code de 100 % ne donne ni essai ni
+// date, et la prochaine échéance vaut 0 € tant qu'il dure.
+const PRATICIEN = Object.assign({}, OFFRE, { priceId: 'price_1R2YXmKEPftl7d7i0KUuy1bP', couponId: 'y9oEPETj', page: '/inscription-en-cours/praticien-sepa?paiement=stripe', retour: '/inscription-non-terminee/praticien-sepa' });
+const REMPLA = Object.assign({}, PRATICIEN, { priceId: 'price_1REohrKEPftl7d7iemVKnl9Y', couponId: 'IJqN4FxB' });
+function gratuitParCode(type, mois) {
+  const s = session({ remise: type ? 3000 : 0, essai: null });
+  s.discountAmounts = [{ percentOff: 100, recurring: type ? { type, durationInMonths: mois } : null }];
+  s.recurring.dueNext.billingCycleAnchor = null;
+  return s;
+}
+
+test('code promo de 100 % sans essai : date et montant du premier prélèvement, avant et après Stripe', async () => {
+  for (const [offre, donnees, titre, date] of [
+    [PRATICIEN, gratuitParCode(null), 'Premier mois offert', '29 janvier 2027'],
+    [REMPLA, gratuitParCode('repeating', 6), '6 premiers mois offerts', '29 juin 2027']
+  ]) {
+    for (const stripeLent of [0, 80]) {
+      const t = await ouvrir({ champsPage: true, offre, donnees, stripeLent, attente: 20 });
+      const controle = () => {
+        assert.ok(texte(t).includes(titre), titre);
+        assert.match(texte(t, 'ligne-jour'), /Aujourd'hui ?0 €/);
+        assert.match(texte(t, 'ligne-suite'), new RegExp(date + ' ?puis chaque mois ?30 €'));
+        assert.ok(!vu(t, 'ligne-apres'));
+        assert.strictEqual(texte(t, 'debit-plus-tard'), 'Rien n\'est débité avant le ' + date + '. Premier prélèvement : 30 €.');
+        assert.strictEqual(texte(t, 'btn'), 'Démarrer la période d\'essai');
+      };
+      controle();
+      await pause(120);
+      controle();
+      assert.deepStrictEqual([t.rapports, t.departs, t.erreurs], [[], [], []]);
+    }
+  }
+});
+
+test('code promo de 100 % sans fin : aucune date inventée, le membre part sur la page de Stripe', async () => {
+  const t = await ouvrir({ donnees: gratuitParCode('forever') });
+  assert.deepStrictEqual(t.departs, ['https://checkout.stripe.com/c/pay/cs_test_repli']);
 });
 
 test('« obligation de paiement » nulle part, aucun jeton ni secret à l\'écran', async () => {
@@ -543,9 +571,12 @@ test('autre appareil : le serveur retrouve la page de l\'offre du membre connect
   assert.deepStrictEqual(t.departs, ['/inscription-offre-speciale/offre-test']);
   assert.deepStrictEqual(t.reprises, ['Bearer jeton-du-membre']);
   assert.strictEqual(t.demandes.length + t.stripeDemande, 0);
+  t = await ouvrir({ offre: null, reprise: () => ({ page: '/inscription-non-terminee/rempla-sepa' }) });
+  assert.deepStrictEqual(t.departs, ['/inscription-non-terminee/rempla-sepa']);
   for (const options of [
     { reprise: () => { throw new Error('réseau'); } }, { reprise: () => ({ page: '//exemple.org' }) },
-    { reprise: () => ({ page: '/membership/compte' }) }, { reprise: () => null }
+    { reprise: () => ({ page: '/membership/compte' }) }, { reprise: () => null },
+    { reprise: () => ({ page: '/inscription-non-terminee/autre-sepa' }) }
   ]) {
     t = await ouvrir(Object.assign({ offre: null }, options));
     assert.deepStrictEqual(t.departs, ['/nos-offres']);
@@ -1207,6 +1238,6 @@ test('Stripe ne répond jamais : passé le délai, page de Stripe', async () => 
       console.log('ÉCHEC ' + nom + '\n     ' + (e.message || e).split('\n').slice(0, 8).join('\n     '));
     }
   }
-  console.log(`${cas.length - echecs}/${cas.length}` + (VISIBLE ? ' (champs affichés d\'emblée)' : ''));
+  console.log(`${cas.length - echecs}/${cas.length}`);
   process.exit(echecs ? 1 : 0);
 })();
