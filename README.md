@@ -1628,7 +1628,10 @@ Stripe.js and the session are requested together, and Stripe's fields are mounte
 the checkout function returns another one, its key wins and the fields are mounted again with it.
 
 While waiting, every text with tokens and the fields' areas are drawn as skeletons with the `compte-v2_squelette` class
-of the Account page (look set in the Designer), at the size of what replaces them, so nothing moves.
+of the Account page (shape set in the Designer, darker here: `--base-200`), at the size of what replaces them, so
+nothing moves. The script sets `data-paie-script` on the screen as soon as it runs: until then, the page can draw its
+own bars in CSS (`[data-paie-etat="chargement"]:not([data-paie-script])`). It works whether our fields are shown or
+hidden in the page it receives.
 
 ### Fallback
 
@@ -1657,7 +1660,8 @@ of the member's last unpaid on-site session and goes there. Nothing found, or no
 
 ### Tests
 
-`test/paiement-ecran.js`, `test/paiement-aiguillage.js`. `test/fixtures/paiement-composant.html` is a copy of the
+`test/paiement-ecran.js`, `test/paiement-ecran-visible.js` (same cases, our fields shown before the script),
+`test/paiement-aiguillage.js`. `test/fixtures/paiement-composant.html` is a copy of the
 Webflow component: refresh it when the component changes.
 
 ---

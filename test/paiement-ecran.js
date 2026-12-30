@@ -6,7 +6,9 @@
  * Stripe, le serveur et l'horloge sont simulés ; le balisage est celui du composant
  * Webflow (test/fixtures/paiement-composant.html).
  *
- * Usage : node test/paiement-ecran.js
+ * Usage : node test/paiement-ecran.js            page telle que dans la fixture
+ *         node test/paiement-ecran-visible.js    page où nos champs sont affichés d'emblée
+ * Le script doit donner le même écran sur les deux : il ne part pas en même temps que la page.
  */
 const fs = require('fs');
 const path = require('path');
@@ -17,6 +19,7 @@ const ROOT = path.resolve(__dirname, '..');
 const lireFichier = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
 const SCRIPT = lireFichier('paiement/paiement.js');
 const COMPOSANT = lireFichier('test/fixtures/paiement-composant.html');
+const VISIBLE = process.argv[2] === 'visible';
 const SECRET = 'cs_test_a1b2_secret_NePasDivulguer';
 const SESSION_URL = 'https://checkout.ordotype.fr/.netlify/functions/create-checkout-session';
 
@@ -58,6 +61,13 @@ const INTEGREE = (adresse = null) => reponse(200, { sessionId: 'cs_test_a1b2', c
 const HEBERGEE = () => reponse(200, { sessionId: 'cs_test_repli', url: 'https://checkout.stripe.com/c/pay/cs_test_repli' });
 const pause = (ms = 15) => new Promise((r) => setTimeout(r, ms));
 
+/** Page où nos champs sont affichés avant le script, et les blocs de Stripe masqués. */
+function champsAffiches(doc) {
+  const montre = (sel, oui) => doc.querySelectorAll(sel).forEach((el) => el.toggleAttribute('hidden', !oui));
+  montre('[data-paie^="champs-"], [data-paie="mandat"], [data-paie="adresse-main"]', true);
+  montre('#paie-element-paiement, #paie-element-adresse, [data-paie="bloc-ville"], [data-paie="bloc-pays"]', false);
+}
+
 async function ouvrir({
   offre = OFFRE, donnees = session(), maintenant = '2026-12-29T10:00:00Z', client = 'cus_test',
   stripeJs = 'ok', stripeLent = 0, attente = 40, repond = (corps) => (corps.integre ? INTEGREE(connue) : HEBERGEE()),
@@ -71,6 +81,7 @@ async function ouvrir({
     url: 'https://www.ordotype.fr/souscription', runScripts: 'outside-only', virtualConsole
   });
   const w = dom.window;
+  if (VISIBLE) champsAffiches(w.document);
   // Sans nos champs : la page d'avant, et l'écran de la carte.
   if (!champsPage) w.document.querySelectorAll('[data-paie^="champs-"], [data-paie="mandat"]').forEach((el) => el.remove());
   // Composant d'avant le champ d'adresse unique : un navigateur ou une page peut l'avoir encore.
@@ -1092,6 +1103,37 @@ test('adresse connue, composant d\'avant : les champs habituels sont remplis', a
   assert.deepStrictEqual(['rue', 'cp', 'ville'].map((n) => champ(v, n).value), ['', '', '']);
 });
 
+test('un seul formulaire à l\'écran, celui de l\'offre, avant et après la session', async () => {
+  const blocs = (t) => ['champs-iban', 'champs-adresse', 'mandat'].map((n) => vu(t, n))
+    .concat(['paie-element-paiement', 'paie-element-adresse'].map((id) => !t.w.document.getElementById(id).closest('[hidden]')));
+  const NOTRES = [true, true, true, false, false];
+  const STRIPE = [false, false, false, true, true];
+  const lente = () => pause(120).then(INTEGREE);
+  for (const [options, attendu] of [[{}, NOTRES], [{ offre: { ...OFFRE, mode: 'carte', paymentMethods: ['card'] } }, STRIPE]]) {
+    const t = await ouvrir({ champsPage: true, uneLigne: true, repond: lente, ...options });
+    assert.deepStrictEqual(blocs(t), attendu, 'avant la session');
+    assert.ok($(t, 'ecran').hasAttribute('data-paie-script'));
+    await pause(140);
+    assert.deepStrictEqual(blocs(t), attendu, 'après la session');
+    assert.deepStrictEqual(t.erreurs, []);
+  }
+});
+
+test('adresse : une seule ligne avec la recherche, tous les champs sans elle', async () => {
+  const lignes = (t) => ['bloc-ville', 'bloc-pays', 'adresse-main'].map((n) => vu(t, n));
+  assert.deepStrictEqual(lignes(await ouvrir({ champsPage: true, uneLigne: true })), [false, false, true]);
+  assert.deepStrictEqual(lignes(await ouvrir({ champsPage: true })), [true, true, false]);
+});
+
+test('barres d\'attente : assez foncées pour se voir sur du blanc', async () => {
+  const t = await ouvrir({ champsPage: true, uneLigne: true, stripeLent: 120, repond: () => pause(120).then(INTEGREE) });
+  const barres = Array.from(t.w.document.querySelectorAll('[data-paie-squelette]'));
+  assert.ok(barres.length > 1);
+  assert.ok(barres.every((el) => /background-color:\s*var\(--base-200\)/.test(el.getAttribute('style'))));
+  await pause(140);
+  assert.strictEqual(t.w.document.querySelectorAll('[data-paie-squelette]').length, 0);
+});
+
 (async () => {
   let echecs = 0;
   for (const { nom, fn } of cas) {
@@ -1103,6 +1145,6 @@ test('adresse connue, composant d\'avant : les champs habituels sont remplis', a
       console.log('ÉCHEC ' + nom + '\n     ' + (e.message || e).split('\n').slice(0, 8).join('\n     '));
     }
   }
-  console.log(`${cas.length - echecs}/${cas.length}`);
+  console.log(`${cas.length - echecs}/${cas.length}` + (VISIBLE ? ' (champs affichés d\'emblée)' : ''));
   process.exit(echecs ? 1 : 0);
 })();
