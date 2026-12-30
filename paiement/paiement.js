@@ -1103,7 +1103,12 @@
   // Saisie complète, ou null : le premier champ à corriger est alors montré. Un champ IBAN pas
   // encore affiché n'est pas reproché au membre : la validation, plus tard, le relit.
   function lireLaSaisie() {
-    const fautifs = (ibanPret ? ['iban'] : []).concat(CHAMPS).filter((nom) => {
+    // Adresse tapée sans choisir de suggestion : les champs s'ouvrent, déjà remplis de ce qui
+    // en a été compris, et le membre la relit une fois.
+    const aRelire = enRecherche && !!saisi('rue') && !adresseEnRecherche();
+    if (aRelire) ouvrirLaMain('adresse_main');
+    const visibles = enRecherche ? ['nom', 'rue'] : CHAMPS;
+    const fautifs = (ibanPret ? ['iban'] : []).concat(visibles).filter((nom) => {
       const defaut = defautDuChamp(nom);
       signalerLeChamp(nom, defaut);
       return !!defaut;
@@ -1112,10 +1117,12 @@
       montrerNotreChamp(fautifs[0]);
       return null;
     }
-    return {
-      nom: saisi('nom'),
-      adresse: { line1: saisi('rue'), postal_code: saisi('cp'), city: saisi('ville'), country: saisi('pays') }
-    };
+    if (aRelire) {
+      signalerLeChamp('rue', 'faux');
+      montrerNotreChamp('rue');
+      return null;
+    }
+    return { nom: saisi('nom'), adresse: enRecherche ? adresseEnRecherche() : adresseDesChamps() };
   }
 
   function montrerNotreChamp(nom) {
@@ -1154,6 +1161,7 @@
       const etiquette = el.parentNode.querySelector('label');
       if (etiquette) etiquette.htmlFor = el.id;
       el.addEventListener('keydown', (e) => {
+        if (nom === 'rue' && toucheDeLaListe(e)) return e.preventDefault();
         if (e.key !== 'Enter' || e.isComposing || nom === 'pays') return;
         e.preventDefault();
         cliquerLeBouton();
@@ -1161,6 +1169,7 @@
       el.addEventListener('input', () => signalerLeChamp(nom, null));
     });
     remplirLesPays();
+    preparerLAdresse();
     preparerLIban();
 
     Object.keys(PLACES).forEach((id) => {
@@ -1180,10 +1189,353 @@
 
   // Page de Stripe à la place : la saisie est effacée, le message d'attente revient.
   function retirerNosChamps() {
+    oublierLaRecherche();
     CHAMPS.forEach((nom) => { if (nom !== 'pays') champ(nom).value = ''; });
     ['champs-iban', 'champs-adresse', 'mandat'].forEach((nom) => montrer(nom, false));
     const el = document.getElementById('paie-element-paiement');
     if (el) el.removeAttribute('hidden');
+  }
+
+  // --- Adresse : un seul champ, avec suggestions ---
+
+  // Service public d'adresses (Géoplateforme de l'IGN), sans clé. Il ne reçoit que le texte de
+  // ce champ. Le code postal, la ville et le pays ne s'affichent que pour une saisie à la main.
+  const ADRESSES_URL = 'https://data.geopf.fr/geocodage/search?index=address&autocomplete=1&limit=5&q=';
+  const ADRESSES_MAX_MS = 2500;
+  const FRAPPE_MS = 180;
+  const LETTRES_MIN = 4;
+  // En dessous, le service propose une rue qui ressemble de loin à celle qui est tapée.
+  const SCORE_MIN = 0.5;
+  // Stripe attend le code du territoire, pas « FR » : lu au début du code de la commune.
+  const TERRITOIRES = { 971: 'GP', 972: 'MQ', 973: 'GF', 974: 'RE', 975: 'PM', 976: 'YT', 977: 'BL', 978: 'MF', 986: 'WF', 987: 'PF', 988: 'NC' };
+
+  let enRecherche = false;
+  // Dernière adresse choisie, reconnue ou déjà connue : { texte (celui du champ), adresse }.
+  let retenue = null;
+  let connue = null;
+  let modeleSuggestion = null;
+  let suggestions = [];
+  let active = -1;
+  let recherche = 0;
+  let enCours = false;
+  let minuteurFrappe = null;
+  let pannes = 0;
+
+  const enUneLigne = (a) => a.line1 + ', ' + a.postal_code + ' ' + a.city;
+  const simplifier = (texte) => texte.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ').replace(/\bsaint(e?)\b/g, 'st$1').trim();
+
+  function preparerLAdresse() {
+    // Adresse connue arrivée pendant que le membre était dans ces champs : à sa sortie.
+    $('champs-adresse').addEventListener('focusout', () => setTimeout(() => { if (connue) proposerLAdresse(connue); }));
+
+    const utiles = ['suggestions', 'suggestion', 'suggestion-rue', 'suggestion-ville', 'bloc-ville', 'bloc-pays', 'adresse-main'];
+    if (!utiles.every((nom) => !!$(nom))) return;
+    modeleSuggestion = $('suggestion');
+    modeleSuggestion.remove();
+    enRecherche = true;
+    montrer('bloc-ville', false);
+    montrer('bloc-pays', false);
+    montrer('adresse-main', true);
+
+    const el = champ('rue');
+    const liste = $('suggestions');
+    if (!liste.id) liste.id = 'paie-suggestions';
+    liste.setAttribute('role', 'listbox');
+    liste.setAttribute('aria-label', 'Adresses proposées');
+    el.setAttribute('role', 'combobox');
+    el.setAttribute('aria-autocomplete', 'list');
+    el.setAttribute('aria-controls', liste.id);
+    el.setAttribute('aria-expanded', 'false');
+    el.placeholder = el.getAttribute('data-paie-indice') || '';
+
+    el.addEventListener('input', chercherBientot);
+    el.addEventListener('focus', () => { if (enRecherche && saisi('rue') && !adresseEnRecherche()) montrerLaListe(); });
+    // Fermer le clavier du téléphone fait perdre le focus sans rien toucher : la liste reste.
+    ['pointerdown', 'focusin'].forEach((type) => document.addEventListener(type, (e) => {
+      if (enRecherche && e.target !== el && !liste.contains(e.target)) quitterLaRue();
+    }));
+    // Le navigateur ou un gestionnaire de mots de passe a rempli les champs cachés.
+    ['cp', 'ville'].forEach((nom) => champ(nom).addEventListener('input', () => {
+      if (saisi(nom)) ouvrirLaMain('adresse_main');
+    }));
+    brancherBouton('adresse-main', () => {
+      ouvrirLaMain('adresse_main');
+      champ(saisi('rue') ? 'cp' : 'rue').focus();
+    });
+  }
+
+  function oublierLaRecherche() {
+    connue = null;
+    clearTimeout(minuteurFrappe);
+    recherche += 1;
+    enCours = false;
+    suggestions = [];
+    fermerLaListe();
+  }
+
+  // Adresse complète d'après le seul champ visible, ou null. Un complément ajouté devant la
+  // ville (« bâtiment B ») garde l'adresse choisie.
+  function adresseEnRecherche() {
+    const texte = saisi('rue');
+    if (!retenue || !texte) return null;
+    if (texte === retenue.texte) return retenue.adresse;
+    const { postal_code, city, country } = retenue.adresse;
+    const fin = ', ' + postal_code + ' ' + city;
+    const line1 = texte.endsWith(fin) ? texte.slice(0, -fin.length).trim() : '';
+    return line1 ? { line1, postal_code, city, country } : null;
+  }
+
+  // La seconde ligne d'une adresse déjà connue n'est pas affichée : elle est gardée tant que
+  // le reste ne change pas.
+  function adresseDesChamps() {
+    const lue = { line1: saisi('rue'), postal_code: saisi('cp'), city: saisi('ville'), country: saisi('pays') };
+    const inchangee = !!retenue && Object.keys(lue).every((cle) => lue[cle] === retenue.adresse[cle]);
+    return inchangee ? retenue.adresse : lue;
+  }
+
+  // « 12 rue de la Paix 75002 Paris », tapé d'une traite.
+  function decouper(texte) {
+    const m = texte.match(/^(.*[^\s,])[\s,]+(\d{5})[\s,]+([^\s\d,].*)$/);
+    return m && { line1: m[1], postal_code: m[2], city: m[3] };
+  }
+
+  function retenir(adresse) {
+    retenue = { texte: enUneLigne(adresse), adresse };
+    champ('rue').value = retenue.texte;
+    signalerLeChamp('rue', null);
+  }
+
+  function remplirLesChamps(adresse) {
+    champ('rue').value = adresse.line1;
+    if (!saisi('cp')) champ('cp').value = adresse.postal_code;
+    if (!saisi('ville')) champ('ville').value = adresse.city;
+    if (adresse.country) champ('pays').value = adresse.country;
+  }
+
+  // Adresse que Stripe a déjà pour ce membre. Elle ne remplace jamais une saisie.
+  function proposerLAdresse(adresse) {
+    connue = null;
+    if (!adresse || ['line1', 'postal_code', 'city', 'country'].some((cle) => !adresse[cle])) return;
+    if (['rue', 'cp', 'ville'].some((nom) => saisi(nom))) return;
+    if ($('champs-adresse').contains(document.activeElement)) {
+      connue = adresse;
+      return;
+    }
+    if (enRecherche && PAYS_DE_TETE.indexOf(adresse.country) !== -1) {
+      retenir(adresse);
+      etape('adresse_connue');
+      return;
+    }
+    retenue = { texte: '', adresse };
+    remplirLesChamps(adresse);
+    if (enRecherche) ouvrirLaMain('adresse_connue');
+    else etape('adresse_connue');
+  }
+
+  // --- Recherche ---
+
+  // Le suivi des erreurs note l'adresse de chaque appel, donc ici le texte tapé : l'appel passe
+  // par le `fetch` d'origine du navigateur, qu'il ne voit pas.
+  function fetchDuNavigateur() {
+    let f = window.fetch;
+    for (let i = 0; i < 5 && f.__sentry_original__; i += 1) f = f.__sentry_original__;
+    return f.bind(window);
+  }
+
+  function interroger(texte) {
+    const question = texte.replace(/^[^a-z0-9\u00c0-\u017f]+/i, '').slice(0, 200);
+    const arret = new AbortController();
+    const minuteur = setTimeout(() => arret.abort(), ADRESSES_MAX_MS);
+    return fetchDuNavigateur()(ADRESSES_URL + encodeURIComponent(question), { signal: arret.signal })
+      .then((rep) => {
+        if (rep.ok) return rep.json();
+        // Texte que le service ne sait pas lire : aucune proposition, sans panne.
+        if (rep.status === 400) return null;
+        throw erreurNommee('AdressesHttp', 'HTTP ' + rep.status);
+      })
+      .then((data) => ((data && data.features) || []).map((f) => f.properties || {}))
+      .finally(() => clearTimeout(minuteur));
+  }
+
+  // Numéro absent de la base : le service rend la rue seule. Celui du membre est remis devant.
+  function lireResultat(trouve, texte) {
+    const lu = texte.match(/^\s*(\d{1,4}(?:\s?(?:bis|ter|quater|[a-d]))?)(?=[\s,])/i);
+    const numero = lu && lu[1];
+    const serre = (t) => simplifier(t).replace(/ /g, '');
+    let line1 = trouve.name;
+    if (numero && trouve.type !== 'housenumber') line1 = numero + ' ' + line1;
+    else if (numero && parseInt(numero, 10) === parseInt(line1, 10) && serre(line1).indexOf(serre(numero)) !== 0) {
+      line1 = line1.replace(/^\d+/, numero);
+    }
+    const territoire = TERRITOIRES[String(trouve.citycode || trouve.postcode).slice(0, 3)];
+    return { line1, postal_code: trouve.postcode, city: trouve.city, country: territoire || 'FR' };
+  }
+
+  function chercherBientot() {
+    if (!enRecherche) return;
+    clearTimeout(minuteurFrappe);
+    recherche += 1;
+    enCours = false;
+    if (adresseEnRecherche() || (simplifier(saisi('rue')).match(/[a-z]/g) || []).length < LETTRES_MIN) {
+      suggestions = [];
+      fermerLaListe();
+      return;
+    }
+    enCours = true;
+    minuteurFrappe = setTimeout(chercher, FRAPPE_MS);
+  }
+
+  function chercher() {
+    const moi = recherche;
+    const texte = saisi('rue');
+    interroger(texte).then((trouves) => {
+      if (moi !== recherche || !enRecherche) return;
+      pannes = 0;
+      enCours = false;
+      const vues = {};
+      const valides = trouves.filter((t) => t.name && t.postcode && t.city && ['housenumber', 'street', 'locality'].indexOf(t.type) !== -1);
+      reconnaitre(texte, valides);
+      suggestions = valides.filter((t) => t.score >= SCORE_MIN).map((t) => lireResultat(t, texte)).filter((a) => {
+        const cle = simplifier(enUneLigne(a));
+        return vues[cle] ? false : (vues[cle] = true);
+      });
+      remplirLaListe();
+      montrerLaListe();
+    }).catch((err) => {
+      if (moi !== recherche || !enRecherche) return;
+      pannes += 1;
+      if (pannes < 2) return chercher();
+      // Service en panne : la page redevient un formulaire ordinaire.
+      report('adresses', err, true);
+      ouvrirLaMain('adresse_panne');
+    });
+  }
+
+  // Adresse tapée en entier : elle vaut un choix si le service la confirme. Soit tous ses mots
+  // sont dans un seul résultat, ville comprise ; soit son code postal et sa ville existent.
+  function reconnaitre(texte, trouves) {
+    const mots = simplifier(texte).split(' ');
+    const lues = trouves.map((t) => lireResultat(t, texte));
+    const memes = lues.filter((a) => {
+      const siens = simplifier(enUneLigne(a)).split(' ');
+      return mots.every((mot) => siens.indexOf(mot) !== -1) && simplifier(a.city).split(' ').every((mot) => mots.indexOf(mot) !== -1)
+        && simplifier(a.line1).split(' ').every((mot) => mots.indexOf(mot) !== -1);
+    });
+    if (memes.length === 1) {
+      retenue = { texte, adresse: memes[0] };
+      return;
+    }
+    const tapee = decouper(texte);
+    const lieu = tapee && lues.filter((a) => a.postal_code === tapee.postal_code && simplifier(a.city) === simplifier(tapee.city))[0];
+    if (lieu) retenue = { texte, adresse: Object.assign({}, lieu, { line1: tapee.line1 }) };
+  }
+
+  // --- Liste des suggestions ---
+
+  const listeOuverte = () => enRecherche && !$('suggestions').hasAttribute('hidden');
+
+  function remplirLaListe() {
+    const liste = $('suggestions');
+    liste.textContent = '';
+    active = -1;
+    champ('rue').removeAttribute('aria-activedescendant');
+    suggestions.forEach((adresse, i) => {
+      const ligne = modeleSuggestion.cloneNode(true);
+      ligne.removeAttribute('hidden');
+      ligne.id = 'paie-suggestion-' + i;
+      ligne.setAttribute('role', 'option');
+      ligne.setAttribute('aria-selected', 'false');
+      ligne.querySelector('[data-paie="suggestion-rue"]').textContent = adresse.line1;
+      ligne.querySelector('[data-paie="suggestion-ville"]').textContent = adresse.postal_code + ' ' + adresse.city;
+      // Le champ garde le focus : sinon le clavier du téléphone se ferme avant le choix.
+      ligne.addEventListener('mousedown', (e) => e.preventDefault());
+      ligne.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse' && active !== i) surligner(i); });
+      ligne.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        choisir(i);
+      });
+      liste.appendChild(ligne);
+    });
+  }
+
+  function montrerLaListe() {
+    const el = champ('rue');
+    if (!suggestions.length || document.activeElement !== el) return fermerLaListe();
+    const deja = listeOuverte();
+    montrer('suggestions', true);
+    el.setAttribute('aria-expanded', 'true');
+    if (deja) return;
+    // Liste cachée par le clavier ou le bas de l'écran : la page remonte, sans perdre le champ.
+    const ecran = window.visualViewport;
+    const bas = ecran ? ecran.offsetTop + ecran.height : window.innerHeight;
+    const depasse = $('suggestions').getBoundingClientRect().bottom + 8 - bas;
+    const marge = el.parentNode.getBoundingClientRect().top - 16;
+    if (depasse > 0 && marge > 0) defilerJusqua(16 + Math.min(depasse, marge));
+  }
+
+  function fermerLaListe() {
+    if (!enRecherche) return;
+    montrer('suggestions', false);
+    surligner(-1);
+    champ('rue').setAttribute('aria-expanded', 'false');
+  }
+
+  function surligner(i) {
+    active = i;
+    const el = champ('rue');
+    Array.from($('suggestions').children).forEach((ligne, n) => {
+      ligne.setAttribute('aria-selected', String(n === i));
+      ligne.style.backgroundColor = n === i ? 'var(--_theme---background--secondary)' : '';
+    });
+    if (i < 0) el.removeAttribute('aria-activedescendant');
+    else el.setAttribute('aria-activedescendant', 'paie-suggestion-' + i);
+  }
+
+  function choisir(i) {
+    if (!suggestions[i]) return;
+    retenir(suggestions[i]);
+    oublierLaRecherche();
+    etape('adresse_choisie');
+    // Téléphone : le clavier se ferme, le bouton réapparaît.
+    if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) champ('rue').blur();
+  }
+
+  // Vrai si la touche est pour la liste. Entrée y prend une adresse au lieu de valider le paiement.
+  function toucheDeLaListe(e) {
+    if (!enRecherche || e.isComposing) return false;
+    if (e.key === 'Enter' && enCours) return true;
+    if (!listeOuverte()) return false;
+    if (e.key === 'Enter') choisir(Math.max(active, 0));
+    else if (e.key === 'Escape') fermerLaListe();
+    else if (e.key === 'ArrowDown') surligner((active + 1) % suggestions.length);
+    else if (e.key === 'ArrowUp') surligner(active > 0 ? active - 1 : suggestions.length - 1);
+    else return false;
+    return true;
+  }
+
+  function quitterLaRue() {
+    fermerLaListe();
+    const adresse = adresseEnRecherche();
+    if (adresse && saisi('rue') === retenue.texte && retenue.texte !== enUneLigne(adresse)) {
+      retenir(adresse);
+      etape('adresse_choisie');
+    }
+  }
+
+  function ouvrirLaMain(nomEtape) {
+    if (!enRecherche) return;
+    const adresse = adresseEnRecherche() || decouper(saisi('rue'));
+    oublierLaRecherche();
+    enRecherche = false;
+    ['role', 'aria-autocomplete', 'aria-controls', 'aria-expanded', 'aria-activedescendant'].forEach((nom) => champ('rue').removeAttribute(nom));
+    champ('rue').placeholder = '';
+    if (adresse) remplirLesChamps(adresse);
+    montrer('bloc-ville', true);
+    montrer('bloc-pays', true);
+    montrer('adresse-main', false);
+    etape(nomEtape);
   }
 
   // --- Aide « Où trouver mon IBAN ? » ---
@@ -1342,6 +1694,7 @@
       if (reponse.dejaAbonne) return quitter(offre.page);
       if (reponse.ailleurs) return quitter(reponse.ailleurs);
       if (!reponse.clientSecret || !reponse.publishableKey) throw erreurNommee('SessionIllisible', 'Invalid session payload');
+      if (maison) proposerLAdresse(reponse.adresse);
 
       let formulaire = await pose;
       if (reponse.publishableKey === CLE_PUBLIABLE) {

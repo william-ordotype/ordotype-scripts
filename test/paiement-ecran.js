@@ -54,15 +54,15 @@ function session({ du = 0, plein = 3000, remise = 900, pourcent = 30, mois = 13,
 }
 
 const reponse = (status, body) => ({ ok: status < 400, status, json: () => Promise.resolve(body) });
-const INTEGREE = () => reponse(200, { sessionId: 'cs_test_a1b2', clientSecret: SECRET, publishableKey: 'pk_test_x' });
+const INTEGREE = (adresse = null) => reponse(200, { sessionId: 'cs_test_a1b2', clientSecret: SECRET, publishableKey: 'pk_test_x', adresse });
 const HEBERGEE = () => reponse(200, { sessionId: 'cs_test_repli', url: 'https://checkout.stripe.com/c/pay/cs_test_repli' });
 const pause = (ms = 15) => new Promise((r) => setTimeout(r, ms));
 
 async function ouvrir({
   offre = OFFRE, donnees = session(), maintenant = '2026-12-29T10:00:00Z', client = 'cus_test',
-  stripeJs = 'ok', stripeLent = 0, attente = 40, repond = (corps) => (corps.integre ? INTEGREE() : HEBERGEE()),
+  stripeJs = 'ok', stripeLent = 0, attente = 40, repond = (corps) => (corps.integre ? INTEGREE(connue) : HEBERGEE()),
   validation = () => ({ type: 'success' }), confirmation = () => ({ type: 'success' }), champs = 'ready', loadActions = null,
-  champsPage = false, compte = () => ({ paymentMethod: { id: 'pm_test' } }), adresse = () => ({ type: 'success' }), membre = {}, identifie = true, reprise = () => ({ page: null })
+  champsPage = false, uneLigne = false, connue = null, adresses = () => [], compte = () => ({ paymentMethod: { id: 'pm_test' } }), adresse = () => ({ type: 'success' }), membre = {}, identifie = true, reprise = () => ({ page: null })
 } = {}) {
   const erreurs = [];
   const virtualConsole = new VirtualConsole();
@@ -73,7 +73,9 @@ async function ouvrir({
   const w = dom.window;
   // Sans nos champs : la page d'avant, et l'écran de la carte.
   if (!champsPage) w.document.querySelectorAll('[data-paie^="champs-"], [data-paie="mandat"]').forEach((el) => el.remove());
-  const t = { w, erreurs, departs: [], recharges: 0, demandes: [], rapports: [], paniers: [], ecouteurs: {}, elements: {}, confirmations: 0, session: donnees, stripeDemande: 0, poses: [], comptes: [], adresses: [], reprises: [] };
+  // Composant d'avant le champ d'adresse unique : un navigateur ou une page peut l'avoir encore.
+  if (!uneLigne) w.document.querySelectorAll('[data-paie="suggestions"], [data-paie="adresse-main"], [data-paie="faux-rue"]').forEach((el) => el.remove());
+  const t = { w, recherches: [], erreurs, departs: [], recharges: 0, demandes: [], rapports: [], paniers: [], ecouteurs: {}, elements: {}, confirmations: 0, session: donnees, stripeDemande: 0, poses: [], comptes: [], adresses: [], reprises: [] };
 
   w.eval(`(() => { const D = Date, T = ${Date.parse(maintenant)};
     window.Date = class extends D { constructor(...a) { if (a.length) super(...a); else super(T); } static now() { return T + (D.now() - ${Date.now()}); } }; })()`);
@@ -92,6 +94,11 @@ async function ouvrir({
     if (/\/reprise-paiement$/.test(url)) {
       t.reprises.push(options.headers.Authorization);
       return Promise.resolve().then(reprise).then((c) => reponse(200, c));
+    }
+    if (url.startsWith('https://data.geopf.fr/')) {
+      const q = new URL(url).searchParams.get('q');
+      t.recherches.push(q);
+      return Promise.resolve().then(() => adresses(q, t)).then((r) => (typeof r === 'number' ? reponse(r, {}) : reponse(200, { features: r.map((properties) => ({ properties })) })));
     }
     const corps = JSON.parse(options.body);
     t.demandes.push({ url, corps, headers: options.headers });
@@ -870,6 +877,219 @@ test('carte, ou page de Stripe à la place : nos champs restent cachés, ou sont
   assert.deepStrictEqual(t.departs, ['https://checkout.stripe.com/c/pay/cs_test_repli']);
   assert.ok(!vu(t, 'champs-iban') && !vu(t, 'mandat') && vu(t, 'attente-repli'));
   assert.strictEqual(champ(t, 'nom').value + champ(t, 'rue').value, '');
+});
+
+// --- Adresse sur une ligne ---
+
+const IGN = (name, postcode, city, autres = {}) => Object.assign({ name, postcode, city, citycode: postcode, type: 'housenumber', score: 0.9 }, autres);
+const PAIX = IGN('12 Rue de la Paix', '75002', 'Paris', { citycode: '75102' });
+const PAIX_NICE = IGN('12 Rue de la Paix', '06000', 'Nice', { citycode: '06088', score: 0.6 });
+const ligne = (o = {}) => ouvrir(Object.assign({ champsPage: true, uneLigne: true, adresses: () => [PAIX, PAIX_NICE] }, o));
+const TROUVE = 230;
+async function taper(t, valeur, attente = TROUVE) {
+  champ(t, 'rue').focus();
+  saisir(t, 'rue', valeur);
+  await pause(attente);
+}
+const touche = (t, key) => { const e = new t.w.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }); champ(t, 'rue').dispatchEvent(e); return e.defaultPrevented; };
+const lignes = (t) => Array.from($(t, 'suggestions').children);
+const reste = (t) => { remplir(t, { rue: undefined, cp: undefined, ville: undefined }); };
+const envoyee = (t) => Object.assign({}, t.adresses[0].address);
+
+test('adresse : un seul champ, une suggestion touchée suffit pour payer', async () => {
+  const t = await ligne();
+  assert.ok(vu(t, 'champ-rue') && vu(t, 'adresse-main') && !vu(t, 'champ-cp') && !vu(t, 'champ-ville') && !vu(t, 'champ-pays') && !vu(t, 'suggestions'));
+  await taper(t, '12 r', 230);
+  assert.deepStrictEqual(t.recherches, [], 'trop court pour chercher');
+  saisir(t, 'rue', '12 rue de');
+  await pause(60);
+  await taper(t, '12 rue de la p');
+  assert.deepStrictEqual(t.recherches, ['12 rue de la p'], 'une seule demande par pause de frappe');
+  assert.ok(vu(t, 'suggestions'));
+  assert.deepStrictEqual(lignes(t).map((l) => normal(l.textContent)), ['12 Rue de la Paix75002 Paris', '12 Rue de la Paix06000 Nice']);
+  assert.deepStrictEqual([champ(t, 'rue').getAttribute('role'), champ(t, 'rue').getAttribute('aria-expanded')], ['combobox', 'true']);
+  lignes(t)[0].click();
+  assert.strictEqual(champ(t, 'rue').value, '12 Rue de la Paix, 75002 Paris');
+  assert.ok(!vu(t, 'suggestions') && !vu(t, 'champ-cp'));
+  reste(t);
+  await cliquer(t);
+  assert.deepStrictEqual(envoyee(t), { line1: '12 Rue de la Paix', postal_code: '75002', city: 'Paris', country: 'FR' });
+  assert.deepStrictEqual([t.confirmations, t.departs.length], [1, 1]);
+  assert.deepStrictEqual(etapes(t).filter((e) => e.startsWith('adresse')), ['adresse_choisie']);
+});
+
+test('adresse : au clavier, Entrée choisit et ne paie pas ; Échap ferme', async () => {
+  const t = await ligne();
+  reste(t);
+  champ(t, 'rue').focus();
+  saisir(t, 'rue', '12 rue de la paix');
+  assert.ok(touche(t, 'Enter'), 'Entrée pendant la recherche');
+  await pause(TROUVE);
+  assert.ok(touche(t, 'ArrowDown') && touche(t, 'ArrowDown'));
+  assert.strictEqual(champ(t, 'rue').getAttribute('aria-activedescendant'), lignes(t)[1].id);
+  assert.deepStrictEqual(lignes(t).map((l) => l.getAttribute('aria-selected')), ['false', 'true']);
+  assert.ok(touche(t, 'Escape') && !vu(t, 'suggestions'));
+  await taper(t, '12 rue de la pai');
+  touche(t, 'ArrowUp');
+  touche(t, 'Enter');
+  await pause();
+  assert.strictEqual(champ(t, 'rue').value, '12 Rue de la Paix, 06000 Nice');
+  assert.strictEqual(t.confirmations, 0);
+  touche(t, 'Enter');
+  await pause();
+  assert.strictEqual(t.confirmations, 1);
+});
+
+test('adresse : complément ajouté, numéro absent de la base, outre-mer', async () => {
+  let t = await ligne();
+  await taper(t, '12 rue de la paix');
+  lignes(t)[0].click();
+  saisir(t, 'rue', '12 Rue de la Paix bât. B, 75002 Paris');
+  reste(t);
+  await cliquer(t);
+  assert.strictEqual(t.adresses[0].address.line1, '12 Rue de la Paix bât. B');
+  assert.strictEqual(t.adresses[0].address.city, 'Paris');
+  const cas = [
+    ['14 bis rue neuve', IGN('Rue Neuve', '97400', 'Saint-Denis', { citycode: '97411', type: 'street' }), '14 bis Rue Neuve', 'RE'],
+    ['14 bis rue neuve', IGN('14 Rue Neuve', '98800', 'Nouméa', { citycode: '98818' }), '14 bis Rue Neuve', 'NC'],
+    ['14bis rue neuve', IGN('14 bis Rue Neuve', '69001', 'Lyon'), '14 bis Rue Neuve', 'FR'],
+    ['8 mai 1945 rue', IGN('Rue du 8 Mai 1945', '69001', 'Lyon', { type: 'street' }), '8 Rue du 8 Mai 1945', 'FR'],
+    ['rue du 8 mai', IGN('Rue du 8 Mai 1945', '69001', 'Lyon', { type: 'street' }), 'Rue du 8 Mai 1945', 'FR']
+  ];
+  for (const [saisie, trouve, line1, country] of cas) {
+    t = await ligne({ adresses: () => [trouve] });
+    await taper(t, saisie);
+    lignes(t)[0].click();
+    reste(t);
+    await cliquer(t);
+    assert.deepStrictEqual([t.adresses[0].address.line1, t.adresses[0].address.country], [line1, country]);
+  }
+});
+
+test('adresse : tapée en entier sans rien choisir, elle passe si le service la confirme', async () => {
+  for (const saisie of ['12 rue de la paix 75002 paris', '12, rue de la Paix, Paris', '12 rue de la paix escalier C, 75002 PARIS']) {
+    const t = await ligne();
+    await taper(t, saisie);
+    reste(t);
+    champ(t, 'nom').focus();
+    await cliquer(t);
+    assert.deepStrictEqual([t.confirmations, t.adresses[0].address.postal_code, vu(t, 'champ-cp')], [1, '75002', false], saisie);
+  }
+});
+
+test('adresse : inconnue du service, les champs s\'ouvrent déjà remplis et le membre relit', async () => {
+  let t = await ligne({ adresses: () => [] });
+  await taper(t, 'Rue Neuve 5, 10115 Berlin');
+  reste(t);
+  await cliquer(t);
+  assert.strictEqual(t.confirmations, 0);
+  assert.deepStrictEqual(['rue', 'cp', 'ville'].map((n) => champ(t, n).value), ['Rue Neuve 5', '10115', 'Berlin']);
+  assert.ok(vu(t, 'champ-pays') && vu(t, 'faux-rue') && !vu(t, 'adresse-main') && actif(t));
+  assert.strictEqual(champ(t, 'rue').getAttribute('role'), null);
+  saisir(t, 'pays', 'DE');
+  await cliquer(t);
+  assert.deepStrictEqual(envoyee(t), { line1: 'Rue Neuve 5', postal_code: '10115', city: 'Berlin', country: 'DE' });
+  t = await ligne({ adresses: () => [] });
+  await taper(t, 'Le grand chemin');
+  reste(t);
+  await cliquer(t);
+  assert.ok(vu(t, 'vide-cp') && vu(t, 'vide-ville') && !vu(t, 'faux-rue'));
+  t = await ligne();
+  reste(t);
+  await cliquer(t);
+  assert.ok(vu(t, 'vide-rue') && !vu(t, 'champ-cp'), 'champ vide : un seul champ à remplir');
+});
+
+test('adresse : lien « à la main », et remplissage par le navigateur', async () => {
+  let t = await ligne();
+  assert.strictEqual(champ(t, 'rue').placeholder, 'Commencez à taper votre adresse');
+  await cliquer(t, 'adresse-main');
+  assert.ok(vu(t, 'champ-cp') && vu(t, 'champ-pays') && !vu(t, 'adresse-main'));
+  assert.strictEqual(champ(t, 'rue').placeholder, '');
+  await taper(t, '12 rue de la paix');
+  assert.deepStrictEqual(t.recherches, []);
+  t = await ligne();
+  saisir(t, 'rue', '3 impasse des Lilas');
+  saisir(t, 'cp', '31000');
+  saisir(t, 'ville', 'Toulouse');
+  reste(t);
+  await cliquer(t);
+  assert.deepStrictEqual(envoyee(t), { line1: '3 impasse des Lilas', postal_code: '31000', city: 'Toulouse', country: 'FR' });
+  assert.deepStrictEqual(etapes(t).filter((e) => e.startsWith('adresse')), ['adresse_main']);
+});
+
+test('adresse : service en panne, un nouvel essai puis les champs habituels, une seule alerte sans l\'adresse', async () => {
+  let t = await ligne({ adresses: (q, x) => (x.recherches.length < 2 ? 504 : [PAIX]) });
+  await taper(t, '12 rue de la paix');
+  assert.deepStrictEqual([t.recherches.length, lignes(t).length, t.rapports.length], [2, 1, 0]);
+  t = await ligne({ adresses: () => 503 });
+  await taper(t, '12 rue de la paix');
+  assert.ok(vu(t, 'champ-cp') && vu(t, 'champ-ville'));
+  assert.strictEqual(champ(t, 'rue').value, '12 rue de la paix');
+  assert.deepStrictEqual(t.rapports.length, 1);
+  assert.ok(!/paix/i.test(t.rapports.join()), t.rapports.join());
+  t = await ligne({ adresses: () => 400 });
+  await taper(t, '?? rue');
+  assert.ok(!vu(t, 'champ-cp') && !vu(t, 'suggestions') && !t.rapports.length);
+});
+
+test('adresse : une réponse en retard ne remplace pas la suivante, le bruit est écarté', async () => {
+  const t = await ligne({ adresses: (q) => (q === '12 rue de' ? pause(300).then(() => [PAIX_NICE]) : [PAIX, IGN('Paris', '75001', 'Paris', { type: 'municipality' }), IGN('Rue X', '1', 'Y', { score: 0.3 }), PAIX]) });
+  await taper(t, '12 rue de');
+  await taper(t, '12 rue de la paix', 400);
+  assert.deepStrictEqual(lignes(t).map((l) => normal(l.textContent)), ['12 Rue de la Paix75002 Paris']);
+});
+
+test('adresse : le texte tapé ne passe pas par le suivi des erreurs', async () => {
+  const t = await ligne();
+  const origine = t.w.fetch;
+  const vues = [];
+  t.w.fetch = Object.assign((url, o) => { vues.push(url); return origine(url, o); }, { __sentry_original__: origine });
+  await taper(t, '12 rue de la paix');
+  assert.deepStrictEqual([t.recherches.length, vues.length], [1, 0]);
+});
+
+const CONNUE = { line1: '3 rue des Lilas', line2: 'Bâtiment C', postal_code: '31000', city: 'Toulouse', country: 'FR' };
+
+test('adresse connue : proposée, gardée entière, jamais à la place d\'une saisie', async () => {
+  let t = await ligne({ connue: CONNUE });
+  assert.strictEqual(champ(t, 'rue').value, '3 rue des Lilas, 31000 Toulouse');
+  reste(t);
+  await cliquer(t);
+  assert.deepStrictEqual(envoyee(t), CONNUE);
+  assert.deepStrictEqual([etapes(t).filter((e) => e.startsWith('adresse')), t.recherches], [['adresse_connue'], []]);
+
+  // À l'étranger : les champs, avec le pays.
+  t = await ligne({ connue: Object.assign({}, CONNUE, { country: 'BE', postal_code: '1000', city: 'Bruxelles' }) });
+  assert.deepStrictEqual(['rue', 'cp', 'ville', 'pays'].map((n) => champ(t, n).value), ['3 rue des Lilas', '1000', 'Bruxelles', 'BE']);
+  assert.ok(vu(t, 'champ-pays'));
+  reste(t);
+  await cliquer(t);
+  assert.strictEqual(t.adresses[0].address.line2, 'Bâtiment C');
+
+  // Le membre écrit déjà, ou est dans le champ, quand la réponse arrive.
+  const lent = { connue: CONNUE, attente: 5, repond: () => pause(60).then(() => INTEGREE(CONNUE)) };
+  t = await ligne(lent);
+  saisir(t, 'rue', '1 rue');
+  await pause(90);
+  assert.strictEqual(champ(t, 'rue').value, '1 rue');
+  t = await ligne(lent);
+  champ(t, 'rue').focus();
+  await pause(90);
+  assert.strictEqual(champ(t, 'rue').value, '');
+  champ(t, 'nom').focus();
+  await pause();
+  assert.strictEqual(champ(t, 'rue').value, '3 rue des Lilas, 31000 Toulouse');
+});
+
+test('adresse connue, composant d\'avant : les champs habituels sont remplis', async () => {
+  const t = await ouvrir({ champsPage: true, connue: CONNUE });
+  assert.deepStrictEqual(['rue', 'cp', 'ville', 'pays'].map((n) => champ(t, n).value), ['3 rue des Lilas', '31000', 'Toulouse', 'FR']);
+  reste(t);
+  await cliquer(t);
+  assert.deepStrictEqual(envoyee(t), CONNUE);
+  const v = await ouvrir({ champsPage: true });
+  assert.deepStrictEqual(['rue', 'cp', 'ville'].map((n) => champ(v, n).value), ['', '', '']);
 });
 
 (async () => {
