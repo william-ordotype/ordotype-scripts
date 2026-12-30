@@ -70,7 +70,7 @@ function champsAffiches(doc) {
 
 async function ouvrir({
   offre = OFFRE, donnees = session(), maintenant = '2026-12-29T10:00:00Z', client = 'cus_test',
-  stripeJs = 'ok', stripeLent = 0, attente = 40, repond = (corps) => (corps.integre ? INTEGREE(connue) : HEBERGEE()),
+  delai = 0, stripeJs = 'ok', stripeLent = 0, attente = 40, repond = (corps) => (corps.integre ? INTEGREE(connue) : HEBERGEE()),
   validation = () => ({ type: 'success' }), confirmation = () => ({ type: 'success' }), champs = 'ready', loadActions = null,
   champsPage = false, uneLigne = false, connue = null, adresses = () => [], compte = () => ({ paymentMethod: { id: 'pm_test' } }), adresse = () => ({ type: 'success' }), membre = {}, identifie = true, reprise = () => ({ page: null })
 } = {}) {
@@ -86,7 +86,7 @@ async function ouvrir({
   if (!champsPage) w.document.querySelectorAll('[data-paie^="champs-"], [data-paie="mandat"]').forEach((el) => el.remove());
   // Composant d'avant le champ d'adresse unique : un navigateur ou une page peut l'avoir encore.
   if (!uneLigne) w.document.querySelectorAll('[data-paie="suggestions"], [data-paie="adresse-main"], [data-paie="faux-rue"]').forEach((el) => el.remove());
-  const t = { w, recherches: [], erreurs, departs: [], recharges: 0, demandes: [], rapports: [], paniers: [], ecouteurs: {}, elements: {}, confirmations: 0, session: donnees, stripeDemande: 0, poses: [], comptes: [], adresses: [], reprises: [] };
+  const t = { w, recherches: [], erreurs, departs: [], recharges: 0, demandes: [], rapports: [], paniers: [], balises: [], ecouteurs: {}, elements: {}, confirmations: 0, session: donnees, stripeDemande: 0, poses: [], comptes: [], adresses: [], reprises: [] };
 
   w.eval(`(() => { const D = Date, T = ${Date.parse(maintenant)};
     window.Date = class extends D { constructor(...a) { if (a.length) super(...a); else super(T); } static now() { return T + (D.now() - ${Date.now()}); } }; })()`);
@@ -100,7 +100,11 @@ async function ouvrir({
     report: (c, e) => t.rapports.push(c + ' ' + e.name + ' ' + e.message),
     reportNetwork: (c, e) => t.rapports.push(c + ' ' + e.name + ' ' + e.message)
   };
-  w.navigator.sendBeacon = (url) => { t.paniers.push(url); return true; };
+  w.navigator.sendBeacon = (url, corps) => {
+    if (/\/client-beacon$/.test(url)) t.balises.push(JSON.parse(corps));
+    else t.paniers.push(url);
+    return true;
+  };
   w.fetch = (url, options) => {
     if (/\/reprise-paiement$/.test(url)) {
       t.reprises.push(options.headers.Authorization);
@@ -175,7 +179,7 @@ async function ouvrir({
     return noeud;
   };
 
-  w.eval(TESTABLE);
+  w.eval(delai ? TESTABLE.replace('ELEMENTS_TIMEOUT_MS = 15000', 'ELEMENTS_TIMEOUT_MS = ' + delai) : TESTABLE);
   await pause(attente);
   return t;
 }
@@ -190,6 +194,8 @@ function texte(t, nom = 'ecran') {
   return normal(copie.textContent.replace(/([a-zà-ÿ.€])([A-ZÀ-Ý0-9])/g, '$1 $2'));
 }
 const etapes = (t) => Array.from(t.w.dataLayer || []).filter((e) => e.event === 'paiement_etape').map((e) => e.etape);
+/** Signaux envoyés à nos serveurs : « étape:cause », ou « panne:cause ». */
+const signaux = (t) => t.balises.map((b) => [b.type === 'PaiementEnPanne' ? 'panne' : b.ctx.etape, b.ctx.cause].filter(Boolean).join(':'));
 const actif = (t) => $(t, 'btn').getAttribute('aria-disabled') === 'false' && !$(t, 'btn').classList.contains('is-disabled');
 const cliquer = async (t, nom = 'btn') => { $(t, nom).click(); await pause(); };
 
@@ -1132,6 +1138,62 @@ test('barres d\'attente : assez foncées pour se voir sur du blanc', async () =>
   assert.ok(barres.every((el) => /background-color:\s*var\(--base-200\)/.test(el.getAttribute('style'))));
   await pause(140);
   assert.strictEqual(t.w.document.querySelectorAll('[data-paie-squelette]').length, 0);
+});
+
+test('signaux : arrivé au bout, l\'écran le dit à la garde ; affiché, cliqué, réussi, une fois chacun', async () => {
+  const t = await ouvrir();
+  assert.strictEqual($(t, 'ecran').getAttribute('data-paie-script'), 'pret');
+  await cliquer(t);
+  assert.deepStrictEqual(signaux(t), ['affiche', 'clic', 'reussite']);
+  t.balises.forEach((b) => {
+    assert.deepStrictEqual(Object.keys(b.ctx).filter((k) => !['page', 'affichage', 'etape', 'cause', 'offre'].includes(k)), []);
+    assert.strictEqual(b.ctx.affichage, t.balises[0].ctx.affichage);
+    assert.ok(!/mem_|cus_|cs_|price_|@/.test(JSON.stringify(b)));
+  });
+});
+
+test('signaux : refus de Stripe signalé avec son code seul ; réseau coupé, compté sans alerte', async () => {
+  let t = await ouvrir({ confirmation: () => ({ type: 'error', error: { code: 'payment_failed', message: 'Votre banque a refusé pour Jeanne Martin.' } }) });
+  await cliquer(t);
+  assert.deepStrictEqual(signaux(t), ['affiche', 'clic', 'refus:refus']);
+  assert.deepStrictEqual(t.rapports, ['OrdoPaiement:refus RefusStripe payment_failed']);
+  t = await ouvrir({ confirmation: () => ({ type: 'error', error: { message: 'Failed to fetch', type: 'api_connection_error' } }) });
+  Object.defineProperty(t.w.navigator, 'onLine', { value: false });
+  await cliquer(t);
+  assert.ok(!t.rapports.some((l) => /RefusStripe/.test(l)));
+});
+
+test('signaux : les renvois muets disent pourquoi', async () => {
+  let t = await ouvrir({ offre: null });
+  assert.deepStrictEqual(signaux(t), ['renvoi:offre']);
+  assert.deepStrictEqual(t.rapports, []);
+  t = await ouvrir({ client: null });
+  assert.deepStrictEqual(signaux(t), ['renvoi:client']);
+  assert.deepStrictEqual(t.departs, [OFFRE.page]);
+  assert.match(t.rapports.join(), /OrdoPaiement:client ClientStripeAbsent/);
+  t = await ouvrir({ repond: () => reponse(409, {}) });
+  assert.deepStrictEqual(signaux(t), ['renvoi:abonne']);
+  assert.deepStrictEqual(t.rapports, []);
+});
+
+test('signaux : repli réussi, puis repli en panne (le membre est bloqué)', async () => {
+  let t = await ouvrir({ stripeJs: 'bloqué' });
+  assert.deepStrictEqual(signaux(t), ['repli:stripe-js']);
+  t = await ouvrir({ repond: () => reponse(500, {}), attente: 200 });
+  assert.deepStrictEqual(signaux(t), ['repli:session', 'echec:session']);
+});
+
+test('module d\'alerte bloqué : la cause part quand même, sauf pour les suggestions d\'adresse', async () => {
+  const u = await ouvrir({ confirmation: () => { throw new Error('coupé'); } });
+  delete u.w.OrdoErrorReporter;
+  await cliquer(u);
+  assert.ok(signaux(u).includes('panne:validation'), signaux(u).join());
+});
+
+test('Stripe ne répond jamais : passé le délai, page de Stripe', async () => {
+  const t = await ouvrir({ loadActions: new Promise(() => {}), delai: 60, attente: 250 });
+  assert.deepStrictEqual(t.departs, ['https://checkout.stripe.com/c/pay/cs_test_repli']);
+  assert.match(t.rapports.join(), /ElementsTimeout loadActions/);
 });
 
 (async () => {
