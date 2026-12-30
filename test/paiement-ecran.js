@@ -32,7 +32,7 @@ const OFFRE = {
   priceId: 'price_test', couponId: 'coupon_test', paymentMethods: ['sepa_debit'],
   successUrl: 'https://www.ordotype.fr/membership/mes-informations',
   cancelUrl: 'https://www.ordotype.fr/inscription-offre-speciale/offre-test',
-  page: '/inscription-offre-speciale/offre-test',
+  page: '/inscription-offre-speciale/offre-test?paiement=stripe',
   retour: '/inscription-offre-speciale/offre-test?paiement=integre'
 };
 
@@ -62,7 +62,7 @@ async function ouvrir({
   offre = OFFRE, donnees = session(), maintenant = '2026-12-29T10:00:00Z', client = 'cus_test',
   stripeJs = 'ok', stripeLent = 0, attente = 40, repond = (corps) => (corps.integre ? INTEGREE() : HEBERGEE()),
   validation = () => ({ type: 'success' }), confirmation = () => ({ type: 'success' }), champs = 'ready', loadActions = null,
-  champsPage = false, compte = () => ({ paymentMethod: { id: 'pm_test' } }), adresse = () => ({ type: 'success' }), membre = {}
+  champsPage = false, compte = () => ({ paymentMethod: { id: 'pm_test' } }), adresse = () => ({ type: 'success' }), membre = {}, identifie = true, reprise = () => ({ page: null })
 } = {}) {
   const erreurs = [];
   const virtualConsole = new VirtualConsole();
@@ -73,7 +73,7 @@ async function ouvrir({
   const w = dom.window;
   // Sans nos champs : la page d'avant, et l'écran de la carte.
   if (!champsPage) w.document.querySelectorAll('[data-paie^="champs-"], [data-paie="mandat"]').forEach((el) => el.remove());
-  const t = { w, erreurs, departs: [], recharges: 0, demandes: [], rapports: [], paniers: [], ecouteurs: {}, elements: {}, confirmations: 0, session: donnees, stripeDemande: 0, poses: [], comptes: [], adresses: [] };
+  const t = { w, erreurs, departs: [], recharges: 0, demandes: [], rapports: [], paniers: [], ecouteurs: {}, elements: {}, confirmations: 0, session: donnees, stripeDemande: 0, poses: [], comptes: [], adresses: [], reprises: [] };
 
   w.eval(`(() => { const D = Date, T = ${Date.parse(maintenant)};
     window.Date = class extends D { constructor(...a) { if (a.length) super(...a); else super(T); } static now() { return T + (D.now() - ${Date.now()}); } }; })()`);
@@ -81,7 +81,7 @@ async function ouvrir({
   w.__partir = (url) => t.departs.push(String(url));
   w.__recharger = () => { t.recharges += 1; };
   if (offre) w.sessionStorage.setItem('ordo-paiement-offre', typeof offre === 'string' ? offre : JSON.stringify(offre));
-  w.OrdoMemberstack = { stripeCustomerId: client, memberId: 'mem_test', email: 'membre@example.org', customFields: membre, waitFor: () => Promise.resolve({ stripeCustomerId: client }) };
+  w.OrdoMemberstack = { stripeCustomerId: client, memberId: identifie ? 'mem_test' : null, email: 'membre@example.org', customFields: membre, waitFor: () => Promise.resolve({ stripeCustomerId: client }) };
   w.$memberstackDom = { getMemberCookie: () => 'jeton-du-membre' };
   w.OrdoErrorReporter = {
     report: (c, e) => t.rapports.push(c + ' ' + e.name + ' ' + e.message),
@@ -89,6 +89,10 @@ async function ouvrir({
   };
   w.navigator.sendBeacon = (url) => { t.paniers.push(url); return true; };
   w.fetch = (url, options) => {
+    if (/\/reprise-paiement$/.test(url)) {
+      t.reprises.push(options.headers.Authorization);
+      return Promise.resolve().then(reprise).then((c) => reponse(200, c));
+    }
     const corps = JSON.parse(options.body);
     t.demandes.push({ url, corps, headers: options.headers });
     return Promise.resolve().then(() => repond(corps));
@@ -457,7 +461,6 @@ test('clé publique différente de celle du serveur : champs reposés avec la si
 
 test('Stripe.js bloqué : page de Stripe, un seul repli', async () => {
   const t = await ouvrir({ stripeJs: 'bloqué' });
-  // La session intégrée est partie en même temps que Stripe.js ; elle expire seule.
   assert.deepStrictEqual(t.demandes.map((d) => 'integre' in d.corps), [true, false]);
   assert.ok(!t.demandes[1].headers.Authorization);
   assert.deepStrictEqual(t.departs, ['https://checkout.stripe.com/c/pay/cs_test_repli']);
@@ -496,6 +499,35 @@ test('session intégrée refusée, champs en panne ou session illisible : page d
     assert.deepStrictEqual(etapes(t), ['repli']);
     assert.ok(!JSON.stringify(t.rapports).includes('secret_'), JSON.stringify(t.rapports));
   }
+});
+
+test('repli après une session reçue : le serveur sait laquelle fermer ; sinon rien à fermer', async () => {
+  let t = await ouvrir({ champs: 'loaderror' });
+  assert.deepStrictEqual(t.demandes.map((d) => d.corps.remplace), [undefined, 'cs_test_a1b2']);
+  t = await ouvrir({ repond: (c) => (c.integre ? reponse(503, { error: 'x' }) : HEBERGEE()) });
+  assert.ok(!('remplace' in t.demandes[1].corps));
+});
+
+test('repli alors que la première session est déjà payée : page de l\'offre, aucune seconde session', async () => {
+  const t = await ouvrir({ champs: 'loaderror', repond: (c) => (c.integre ? INTEGREE() : reponse(409, { error: 'already-subscribed', reason: 'already-subscribed', eligible: false })) });
+  assert.deepStrictEqual(t.departs, [OFFRE.page]);
+  assert.strictEqual(t.paniers.length, 0);
+});
+
+test('autre appareil : le serveur retrouve la page de l\'offre du membre connecté', async () => {
+  let t = await ouvrir({ offre: null, reprise: () => ({ page: '/inscription-offre-speciale/offre-test' }) });
+  assert.deepStrictEqual(t.departs, ['/inscription-offre-speciale/offre-test']);
+  assert.deepStrictEqual(t.reprises, ['Bearer jeton-du-membre']);
+  assert.strictEqual(t.demandes.length + t.stripeDemande, 0);
+  for (const options of [
+    { reprise: () => { throw new Error('réseau'); } }, { reprise: () => ({ page: '//exemple.org' }) },
+    { reprise: () => ({ page: '/membership/compte' }) }, { reprise: () => null }
+  ]) {
+    t = await ouvrir(Object.assign({ offre: null }, options));
+    assert.deepStrictEqual(t.departs, ['/nos-offres']);
+  }
+  t = await ouvrir({ offre: null, identifie: false });
+  assert.deepStrictEqual([t.departs, t.reprises], [['/nos-offres'], []]);
 });
 
 test('repli en panne lui aussi : erreur et « Réessayer », qui recharge la page', async () => {

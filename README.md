@@ -99,7 +99,7 @@ ordotype-scripts/
 ├── inscription-offre-speciale/  # Special offer signup pages
 │   ├── loader.js
 │   ├── not-connected-handler.js
-│   ├── paiement-integre.js  # Trial: the offer button opens /souscription
+│   ├── paiement-integre.js  # The offer button opens /souscription (offers switched on)
 │   └── countdown.js
 ├── paiement/              # Payment page on ordotype.fr (Stripe Checkout Sessions, ui_mode custom)
 │   ├── loader.js
@@ -1501,6 +1501,13 @@ window.CMS_CHECKOUT_CONFIG = {
     logged in, clicks the offer's button again there; the page applies its own config. A
     second arrival without keys, or no offer page to go back to, proceeds as before and is
     still reported.
+  - **Offer paid on ordotype.fr, started on another device**: with no offer page to go back to,
+    the script asks `reprise-paiement` (member token, read only, 3 s at most) for the offer page of
+    the member's last unpaid on-site session, and sends the member there (`offer_from_server`).
+- **Offer paid on ordotype.fr**: with `paiement=integre` (or `carte`) in the URL, set by the offer
+  page's `loader.js`, no session is created here. The offer is stored in
+  `sessionStorage['ordo-paiement-offre']` (kept as is when the offer page already stored it) and the
+  member goes to `/souscription`. If it cannot be stored, the usual flow applies.
 
 ### Server-discount offers (relay from the offer page)
 
@@ -1598,7 +1605,7 @@ from the Stripe session (nothing hard-coded).
 
 | File | Purpose |
 |------|---------|
-| `loader.js` | Loads `shared/memberstack-utils.js`, `shared/error-reporter.js` and `paiement.js` in order. If `paiement.js` does not load, sends the member back to the offer page |
+| `loader.js` | Loads `shared/memberstack-utils.js`, `shared/error-reporter.js` and `paiement.js` in order. If `paiement.js` does not load, sends the member back to the offer page, usual flow (`?paiement=stripe`) |
 | `paiement.js` | Reads the offer from `sessionStorage`, asks the checkout function for a session (`integre`, with the member token), fills the page, mounts Stripe's fields, confirms, then goes to the return page with `?ordo_checkout=<session id>` |
 
 ### Markup contract
@@ -1626,7 +1633,15 @@ of the Account page (look set in the Designer), at the size of what replaces the
 ### Fallback
 
 Stripe.js blocked, session refused or fields not loading: the same offer opens on Stripe's own payment page.
-A member who already has a subscription (409) goes back to the offer page.
+When this page's session had been received, its id goes along (`remplace`): the checkout function closes it before
+opening the other one, so only one can be paid, and answers 409 if it is already paid.
+A member who already has a subscription (409) goes back to the offer page, with `?paiement=stripe` so that the page
+shows its usual state instead of opening `/souscription` again.
+
+### No offer in this tab
+
+Another device, a new tab: the page asks `reprise-paiement` (member token, read only, 3 s at most) for the offer page
+of the member's last unpaid on-site session and goes there. Nothing found, or not logged in: `/nos-offres`.
 
 ### Events
 
@@ -1659,7 +1674,7 @@ Special offer signup pages with CMS-driven pricing, coupons, and countdown timer
 | `not-connected-handler.js` | Handles connected/not-connected view toggle |
 | `countdown.js` | Countdown timer with localStorage persistence |
 | `parrainage-gate.js` | Referral offer page (slug `3-mois-50-parrainage`): loaded instead of `countdown.js` and `shared/stripe-checkout.js`. Without an `?invitation=` code it shows an "invited colleagues only" screen; with one it keeps the code through signup, hides the native Memberstack button and sends `offer: parrainage-3m` + `promotionCode` to `create-checkout-session`, which validates the code server-side. The page carries no coupon. |
-| `paiement-integre.js` | Payment on ordotype.fr, on trial. Loaded instead of `shared/stripe-checkout.js` only on the slugs of `PAIEMENT_INTEGRE_SLUGS` **and** with `?paiement=integre` (SEPA) or `?paiement=carte` (SEPA and card) in the address. The offer button stores the offer in `sessionStorage['ordo-paiement-offre']` and opens `/souscription`. Without the parameter, or without a Stripe customer, the page keeps its usual flow |
+| `paiement-integre.js` | Payment on ordotype.fr. Loaded instead of `shared/stripe-checkout.js` when the offer's CMS item sets `window.PAIEMENT_INTEGRE = true` (off by default), or, on the slugs of `PAIEMENT_INTEGRE_SLUGS`, with `?paiement=integre` (SEPA) or `?paiement=carte` (SEPA and card) in the address. `?paiement=stripe` always forces the usual flow; winback and referral offers never use it. The offer button stores the offer in `sessionStorage['ordo-paiement-offre']` and opens `/souscription`. For a visitor, `loader.js` adds the parameter to the signup form's `data-ordo-signup-redirect`, so that the new member goes to `/souscription` too. Switched off, or without a Stripe customer, the page keeps its usual flow |
 
 The loader also removes `signup-duree-offre`, `signup-mode-dexercice`, `signup-statut` and `signup-specialite`. These keys are set by `/inscription/<offer>` pages and copied to Memberstack by `/membership/mes-informations`, where the checkout of this offer returns: without the removal, a visitor who viewed an `/inscription` offer before taking this one would receive its values (see `test/offre-speciale-signup-keys.js`).
 

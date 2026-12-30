@@ -7,11 +7,14 @@
  * Sessions, ui_mode custom).
  *
  * L'offre arrive par sessionStorage, déposée par la page d'offre
- * (inscription-offre-speciale/paiement-integre.js). Sans offre : /nos-offres.
+ * (inscription-offre-speciale/paiement-integre.js) ou, après une inscription, par
+ * inscription-en-cours/auto-checkout.js. Sans offre (autre appareil, onglet neuf) : le
+ * serveur retrouve la page de l'offre du membre connecté ; sinon /nos-offres.
  *
  * Repli : si Stripe.js, la session ou un champ de Stripe ne se charge pas, la même
- * offre est ouverte sur la page de paiement de Stripe. Un membre déjà abonné ou au
- * paiement en attente retourne à la page de l'offre, qui affiche son état.
+ * offre est ouverte sur la page de paiement de Stripe, et la session de cet écran est
+ * fermée pour qu'une seule puisse être payée. Un membre déjà abonné ou au paiement en
+ * attente retourne à la page de l'offre, qui affiche son état.
  *
  * Balisage attendu :
  * - [data-paie="…"]          élément piloté par ce script (montré, masqué, écouté)
@@ -42,6 +45,8 @@
   const STORAGE_KEY = 'ordo-paiement-offre';
   const OFFERS_URL = '/nos-offres';
   const SESSION_URL = 'https://checkout.ordotype.fr/.netlify/functions/create-checkout-session';
+  const REPRISE_URL = 'https://checkout.ordotype.fr/.netlify/functions/reprise-paiement';
+  const REPRISE_MAX_MS = 3000;
   const ABANDON_URL = 'https://pricing.ordotype.fr/.netlify/functions/notify-webhook';
   const STRIPE_JS = 'https://js.stripe.com/clover/stripe.js';
   // Clé publique de Stripe, la même que celle du serveur : elle permet d'afficher les
@@ -318,6 +323,23 @@
     });
   }
 
+  // Page de l'offre que le membre payait ici, retrouvée par le serveur dans sa dernière
+  // session Stripe : seul moyen quand il change d'appareil. Lecture seule, et jamais plus
+  // de 3 s d'attente. Même fonction dans inscription-en-cours/auto-checkout.js.
+  function pageDeReprise() {
+    const ms = window.OrdoMemberstack;
+    if (!ms || !ms.memberId) return Promise.resolve(null);
+    const chercher = jetonDuMembre()
+      .then((jeton) => fetch(REPRISE_URL, { headers: { Authorization: 'Bearer ' + jeton } }))
+      .then((rep) => (rep.ok ? rep.json() : null))
+      .then((data) => {
+        const page = data && data.page;
+        return typeof page === 'string' && /^\/inscription-offre-speciale\/[a-z0-9-]+$/.test(page) ? page : null;
+      })
+      .catch(() => null);
+    return Promise.race([chercher, new Promise((resolve) => setTimeout(resolve, REPRISE_MAX_MS, null))]);
+  }
+
   // --- Session Stripe ---
 
   function unEssai(options) {
@@ -348,6 +370,9 @@
     });
   }
 
+  // Session de cet écran, dès que le serveur l'a rendue : le repli la fait fermer.
+  let sessionIntegree = null;
+
   async function demanderSession(client, integre) {
     const corps = {
       stripeCustomerId: client,
@@ -361,6 +386,8 @@
     if (integre) {
       corps.integre = offre.mode === 'carte' ? 'carte' : true;
       headers.Authorization = 'Bearer ' + await jetonDuMembre();
+    } else if (sessionIntegree) {
+      corps.remplace = sessionIntegree;
     }
     const rep = await avecReprise({ method: 'POST', headers, body: JSON.stringify(corps) }, RETRIES);
     const data = await rep.json().catch(() => null);
@@ -370,6 +397,7 @@
       if (/^https:\/\/www\.ordotype\.fr\//.test(data.redirectUrl || '')) return { ailleurs: data.redirectUrl };
       throw erreurNommee('SessionRefused', 'Session API error: currency_mismatch');
     }
+    if (integre) sessionIntegree = data.sessionId || null;
     return data;
   }
 
@@ -1286,7 +1314,7 @@
   // --- Démarrage ---
 
   async function demarrer() {
-    if (!offre) return quitter(OFFERS_URL);
+    if (!offre) return quitter(await pageDeReprise() || OFFERS_URL);
     nommerLOffre();
 
     const retour = $('retour');
