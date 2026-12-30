@@ -1002,8 +1002,10 @@ test('adresse : inconnue du service, les champs s\'ouvrent déjà remplis et le 
 
 test('adresse : lien « à la main », et remplissage par le navigateur', async () => {
   let t = await ligne();
+  assert.strictEqual(champ(t, 'rue').placeholder, 'Commencez à taper votre adresse');
   await cliquer(t, 'adresse-main');
   assert.ok(vu(t, 'champ-cp') && vu(t, 'champ-pays') && !vu(t, 'adresse-main'));
+  assert.strictEqual(champ(t, 'rue').placeholder, '');
   await taper(t, '12 rue de la paix');
   assert.deepStrictEqual(t.recherches, []);
   t = await ligne();

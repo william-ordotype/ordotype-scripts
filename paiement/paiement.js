@@ -1247,6 +1247,7 @@
     el.setAttribute('aria-autocomplete', 'list');
     el.setAttribute('aria-controls', liste.id);
     el.setAttribute('aria-expanded', 'false');
+    el.placeholder = el.getAttribute('data-paie-indice') || '';
 
     el.addEventListener('input', chercherBientot);
     el.addEventListener('focus', () => { if (enRecherche && saisi('rue') && !adresseEnRecherche()) montrerLaListe(); });
@@ -1529,6 +1530,7 @@
     oublierLaRecherche();
     enRecherche = false;
     ['role', 'aria-autocomplete', 'aria-controls', 'aria-expanded', 'aria-activedescendant'].forEach((nom) => champ('rue').removeAttribute(nom));
+    champ('rue').placeholder = '';
     if (adresse) remplirLesChamps(adresse);
     montrer('bloc-ville', true);
     montrer('bloc-pays', true);
