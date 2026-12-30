@@ -1,9 +1,10 @@
 /**
- * Ordotype Inscription Offre Speciale - Paiement sur Ordotype (à l'essai)
+ * Ordotype Inscription Offre Speciale - Paiement sur Ordotype
  *
- * Chargé par loader.js à la place de shared/stripe-checkout.js, seulement sur les
- * pages à l'essai et avec `?paiement=integre` (ou `carte`) dans l'adresse. Sans ce
- * paramètre, la page garde son parcours habituel.
+ * Chargé par loader.js à la place de shared/stripe-checkout.js, quand la fiche de
+ * l'offre l'allume (window.PAIEMENT_INTEGRE) ou, sur les pages à l'essai, avec
+ * `?paiement=integre` (ou `carte`) dans l'adresse. Sinon, et toujours avec
+ * `?paiement=stripe`, la page garde son parcours habituel.
  *
  * Le bouton de l'offre dépose l'offre dans sessionStorage puis ouvre /souscription, où
  * paiement/paiement.js demande la session Stripe et affiche le formulaire. Rien de
@@ -30,8 +31,11 @@
     // Clé publique, la même que dans paiement/paiement.js.
     var CLE_PUBLIABLE = 'pk_live_51K2AysKEPftl7d7ikrHBvUaOugdnljtnLiepcpyYAEleyKPHTwKYeN6sYZx87W2YD8f1U0czoAqpinOUsbUzZLdu00enzfCHba';
     var REDIRECT_LABEL = 'Patientez…';
+    // Cette page, parcours habituel : le paramètre l'emporte sur l'interrupteur de l'offre.
+    var PAGE_HABITUELLE = window.location.pathname + '?paiement=stripe';
 
     var config = window.STRIPE_CHECKOUT_CONFIG || {};
+    var inscriptionPreparee = false;
     var btnMemberstack = document.getElementById(config.btnNoStripeId || 'signup-rempla-from-decouverte');
     var btnStripe = document.getElementById(config.btnStripeId || 'signup-rempla-stripe-customer');
 
@@ -77,7 +81,7 @@
             cancelUrl: config.cancelUrl,
             paymentMethods: config.paymentMethods,
             // `page` : parcours habituel. `retour` : la page telle qu'elle a été ouverte.
-            page: window.location.pathname,
+            page: PAGE_HABITUELLE,
             retour: window.location.pathname + window.location.search
         };
         try {
@@ -145,7 +149,7 @@
             e.preventDefault();
             // Nouveau dépôt au clic : une autre offre a pu être ouverte entre-temps.
             if (!deposer()) {
-                window.location.href = window.location.pathname;
+                window.location.href = PAGE_HABITUELLE;
                 return;
             }
             if (label) label.textContent = REDIRECT_LABEL;
@@ -159,6 +163,18 @@
 
         preparerStripe();
         console.log(PREFIX, 'Le bouton de l\'offre ouvre', PAGE_PAIEMENT);
+    }
+
+    // Nouvel inscrit : il part vers le paiement dès son compte créé, sans revenir ici. Le
+    // champ se prépare pendant qu'il remplit le formulaire, pas pour un simple visiteur.
+    function preparerALInscription() {
+        document.querySelectorAll('form[data-ordo-signup-redirect]').forEach(function(form) {
+            form.addEventListener('focusin', function() {
+                if (inscriptionPreparee) return;
+                inscriptionPreparee = true;
+                preparerStripe();
+            });
+        });
     }
 
     function clientStripe() {
@@ -177,7 +193,10 @@
     } else {
         clientStripe().then(function(client) {
             if (client) brancher();
-            else parcoursHabituel('membre sans client Stripe');
+            else {
+                preparerALInscription();
+                parcoursHabituel('membre sans client Stripe');
+            }
         }).catch(function(err) {
             report(err);
             parcoursHabituel('client Stripe illisible');

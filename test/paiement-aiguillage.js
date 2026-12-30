@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * Paiement sur Ordotype, à l'essai : seules les pages prévues, avec le paramètre dans
- * l'adresse, envoient vers /souscription. Partout ailleurs, rien ne change.
+ * Paiement sur Ordotype : seules les offres allumées par leur fiche, ou les pages à
+ * l'essai avec le paramètre dans l'adresse, envoient vers /souscription. Partout
+ * ailleurs, et toujours avec `?paiement=stripe`, rien ne change.
  *
  * Usage : node test/paiement-aiguillage.js
  */
@@ -23,12 +24,13 @@ const GABARIT = `<!doctype html><html><head></head><body>
     Test </h2>
   <a id="signup-rempla-from-decouverte" class="button" href="#"><div>En profiter</div></a>
   <a id="signup-rempla-stripe-customer" class="button hidden" href="#"><div>En profiter</div></a>
+  <form data-ms-form="signup" data-ordo-signup-redirect="/inscription-en-cours/validation?offre=x&amp;prix=price_test&amp;coupon=c"><input name="email"></form>
 </body></html>`;
 
 const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
 
 /** Page d'offre ou de paiement ; les scripts demandés sont notés, `echoue` les fait tomber. */
-function page({ slug = SLUG, query = '', client = 'cus_test', html = GABARIT, url, echoue = () => false } = {}) {
+function page({ slug = SLUG, query = '', client = 'cus_test', html = GABARIT, url, echoue = () => false, reglages = {} } = {}) {
   const erreurs = [];
   const virtualConsole = new VirtualConsole();
   virtualConsole.on('jsdomError', (e) => { if (!/navigation/i.test(e.message)) erreurs.push(e.message); });
@@ -40,6 +42,7 @@ function page({ slug = SLUG, query = '', client = 'cus_test', html = GABARIT, ur
   Object.defineProperty(w, '__depart', { set(u) { t.departs.push(String(u)); } });
   w.__partir = (u) => t.departs.push(String(u));
   w.COUNTDOWN_CONFIG = { slug };
+  Object.assign(w, reglages);
   w.CMS_CHECKOUT_CONFIG = { priceId: 'price_test', couponId: 'coupon_test', paymentMethods: ['sepa_debit'] };
   w.STRIPE_CHECKOUT_CONFIG = {
     priceId: 'price_test', couponId: 'coupon_test', paymentMethods: ['sepa_debit'], option: 'offre-speciale',
@@ -73,8 +76,10 @@ async function scriptsDeLOffre(options) {
   const t = page(options);
   t.w.eval(OFFRE_LOADER);
   await tick(80);
-  return t.scripts;
+  return options && options.tout ? t : t.scripts;
 }
+const suite = (t) => t.w.document.querySelector('form').getAttribute('data-ordo-signup-redirect');
+const SUITE = '/inscription-en-cours/validation?offre=x&prix=price_test&coupon=c';
 
 test('page à l\'essai avec le paramètre : le checkout est remplacé, le compteur reste', async () => {
   for (const query of ['?paiement=integre', '?paiement=carte', '?utm_source=x&paiement=integre']) {
@@ -96,6 +101,53 @@ test('sans le paramètre, valeur inconnue ou autre offre : parcours habituel', a
   }
 });
 
+test('interrupteur de la fiche : allumé pour toute offre, seule la valeur `true` compte', async () => {
+  for (const options of [{}, { slug: 'autre-offre' }, { slug: 'autre-offre', query: '?utm_source=x' }]) {
+    const scripts = await scriptsDeLOffre(Object.assign({ reglages: { PAIEMENT_INTEGRE: true } }, options));
+    assert.ok(scripts.includes(INTEGRE) && !scripts.includes(CHECKOUT), JSON.stringify(options));
+  }
+  for (const valeur of [false, undefined, null, '', 'true', 'false']) {
+    const scripts = await scriptsDeLOffre({ reglages: { PAIEMENT_INTEGRE: valeur } });
+    assert.ok(!scripts.includes(INTEGRE) && scripts.includes(CHECKOUT), String(valeur));
+  }
+});
+
+test('`?paiement=stripe` l\'emporte sur l\'interrupteur ; winback et parrainage jamais concernés', async () => {
+  for (const options of [
+    { query: '?paiement=stripe' }, { query: '?utm_source=x&paiement=stripe' },
+    { reglages: { WINBACK_GATE: true } }, { slug: '3-mois-50-parrainage' }
+  ]) {
+    const scripts = await scriptsDeLOffre(Object.assign({}, options, { reglages: Object.assign({ PAIEMENT_INTEGRE: true }, options.reglages) }));
+    assert.ok(!scripts.includes(INTEGRE), JSON.stringify(options));
+  }
+});
+
+test('inscription : le paramètre suit le nouvel inscrit, seulement quand l\'offre est allumée', async () => {
+  for (const [options, attendu] of [
+    [{ reglages: { PAIEMENT_INTEGRE: true } }, SUITE + '&paiement=integre'],
+    [{ query: '?paiement=carte' }, SUITE + '&paiement=carte'],
+    [{}, SUITE], [{ reglages: { PAIEMENT_INTEGRE: true }, query: '?paiement=stripe' }, SUITE]
+  ]) {
+    const t = await scriptsDeLOffre(Object.assign({ tout: true }, options));
+    assert.strictEqual(suite(t), attendu);
+  }
+});
+
+test('inscription : le champ IBAN se prépare quand le visiteur remplit le formulaire, une seule fois', async () => {
+  const t = page({ query: '?paiement=integre', client: null });
+  const vu = stripeSimule(t);
+  t.w.eval(AIGUILLAGE);
+  await tick(40);
+  assert.deepStrictEqual(t.scripts, [CHECKOUT]);
+  assert.deepStrictEqual(vu.poses, []);
+  const email = t.w.document.querySelector('form input');
+  for (let i = 0; i < 3; i++) email.dispatchEvent(new t.w.FocusEvent('focusin', { bubbles: true }));
+  await tick(60);
+  assert.strictEqual(vu.poses.length, 1);
+  assert.strictEqual(vu.retires, 1);
+  assert.deepStrictEqual(t.erreurs.concat(t.rapports), []);
+});
+
 test('le bouton de l\'offre dépose l\'offre et ouvre /souscription', async () => {
   const t = page({ query: '?paiement=integre' });
   t.w.eval(AIGUILLAGE);
@@ -112,7 +164,7 @@ test('le bouton de l\'offre dépose l\'offre et ouvre /souscription', async () =
     v: 1, mode: 'integre', nom: 'Le Club Test', option: 'offre-speciale', priceId: 'price_test', couponId: 'coupon_test',
     successUrl: 'https://www.ordotype.fr/membership/mes-informations',
     cancelUrl: `https://www.ordotype.fr/inscription-offre-speciale/${SLUG}`,
-    paymentMethods: ['sepa_debit'], page: `/inscription-offre-speciale/${SLUG}`,
+    paymentMethods: ['sepa_debit'], page: `/inscription-offre-speciale/${SLUG}?paiement=stripe`,
     retour: `/inscription-offre-speciale/${SLUG}?paiement=integre`
   }));
   assert.deepStrictEqual(t.liens, []);

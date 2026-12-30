@@ -6,7 +6,7 @@
  * <script defer src="https://cdn.jsdelivr.net/gh/william-ordotype/ordotype-scripts@main/paiement/loader.js"></script>
  *
  * Un script qui ne se charge pas laisserait un écran figé : le membre est ramené à
- * la page de l'offre, sans le paramètre d'essai, donc au parcours habituel.
+ * la page de l'offre, au parcours habituel (`?paiement=stripe`).
  */
 (function() {
   'use strict';

@@ -23,6 +23,9 @@
  *     option: 'offre-speciale'
  * };
  *
+ * // Paiement sur Ordotype : champ de la fiche, éteint par défaut (absent = éteint)
+ * window.PAIEMENT_INTEGRE = {{wf paiement-sur-ordotype}};
+ *
  * // Store in localStorage for new user redirect flow
  * localStorage.setItem('signup-type-de-compte', "{{wf type-de-compte}}");
  * localStorage.setItem('signup-comment', "{{wf commentaire}}");
@@ -61,13 +64,17 @@
     const IS_PARRAINAGE = !IS_WINBACK && ((window.COUNTDOWN_CONFIG || {}).slug === PARRAINAGE_SLUG);
     const PARRAINAGE_SCRIPT = 'inscription-offre-speciale/parrainage-gate.js';
 
-    // Paiement sur Ordotype, à l'essai : page de la liste ET paramètre dans l'adresse.
-    // Le bouton ouvre alors /souscription au lieu de la page de paiement de Stripe.
+    // Paiement sur Ordotype : le bouton ouvre /souscription au lieu de la page de
+    // paiement de Stripe. Allumé par la fiche de l'offre (window.PAIEMENT_INTEGRE), ou,
+    // sur les pages à l'essai, par `?paiement=integre` (ou `carte`) dans l'adresse.
+    // `?paiement=stripe` l'éteint toujours : c'est par là que /souscription renvoie un
+    // membre qu'elle ne peut pas servir, sans quoi il y retournerait en boucle.
     const PAIEMENT_INTEGRE_SLUGS = ['offre-le-club-homedoc'];
     const PAIEMENT_INTEGRE_SCRIPT = 'inscription-offre-speciale/paiement-integre.js';
-    const IS_PAIEMENT_INTEGRE = !IS_WINBACK && !IS_PARRAINAGE
-        && PAIEMENT_INTEGRE_SLUGS.indexOf((window.COUNTDOWN_CONFIG || {}).slug) !== -1
-        && /[?&]paiement=(integre|carte)(&|$)/.test(window.location.search);
+    const PAIEMENT_DEMANDE = (/[?&]paiement=(integre|carte|stripe)(?:&|$)/.exec(window.location.search) || [])[1] || '';
+    const IS_PAIEMENT_INTEGRE = !IS_WINBACK && !IS_PARRAINAGE && PAIEMENT_DEMANDE !== 'stripe'
+        && (window.PAIEMENT_INTEGRE === true
+            || (!!PAIEMENT_DEMANDE && PAIEMENT_INTEGRE_SLUGS.indexOf((window.COUNTDOWN_CONFIG || {}).slug) !== -1));
 
     // Scripts to load in order
     const BASE_SCRIPTS = [
@@ -108,6 +115,21 @@
         } catch (e) {
             // storage unavailable: mes-informations cannot read these keys either
         }
+    }
+
+    // Un nouvel inscrit ne revient pas sur cette page : le formulaire d'inscription
+    // l'envoie à /inscription-en-cours/validation, avec l'offre dans l'adresse. Le
+    // paramètre lui dit d'ouvrir /souscription.
+    function marquerLInscription() {
+        document.querySelectorAll('form[data-ordo-signup-redirect]').forEach((form) => {
+            try {
+                const url = new URL(form.getAttribute('data-ordo-signup-redirect'), window.location.origin);
+                url.searchParams.set('paiement', PAIEMENT_DEMANDE || 'integre');
+                form.setAttribute('data-ordo-signup-redirect', url.pathname + url.search);
+            } catch (err) {
+                report(err);
+            }
+        });
     }
 
     function hasCachedStripeCustomer() {
@@ -243,6 +265,8 @@
             release('OffreSpecialeConfigError', err.message);
             return;
         }
+
+        if (IS_PAIEMENT_INTEGRE) marquerLInscription();
 
         const loads = scripts.map((file) => loadScript(`${BASE}/${file}`));
         const checkoutIndex = scripts.indexOf(CHECKOUT_SCRIPT);

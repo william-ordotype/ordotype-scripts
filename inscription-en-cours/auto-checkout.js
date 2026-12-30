@@ -7,6 +7,9 @@
  * Falls back to localStorage values if CMS values are empty
  * Without a CMS priceId, payment methods come from localStorage first
  *
+ * With `paiement=integre` (or `carte`) in the URL, set by offer pages paid on
+ * ordotype.fr, no session is created here: the offer goes to /souscription.
+ *
  * Usage in Webflow:
  * <script>
  * window.CMS_CHECKOUT_CONFIG = {
@@ -237,6 +240,69 @@
         }
     }
 
+    // Offre payée sur Ordotype : sa page a mis `paiement` dans l'adresse. L'offre passe à
+    // /souscription, qui crée la session et affiche le formulaire. La page de l'offre l'a
+    // déjà déposée dans cet onglet ; à défaut, le dépôt est refait depuis l'adresse, au même
+    // format (inscription-offre-speciale/paiement-integre.js). false : parcours habituel.
+    const SOUSCRIPTION = '/souscription';
+    const SOUSCRIPTION_KEY = 'ordo-paiement-offre';
+    function offreDeposee(slug) {
+        try {
+            var lue = JSON.parse(sessionStorage.getItem(SOUSCRIPTION_KEY));
+            return !!(lue && lue.v === 1 && lue.priceId && String(lue.page).split('?')[0] === OFFER_PATH + slug);
+        } catch (e) {
+            return false;
+        }
+    }
+    function passerASouscription() {
+        try {
+            var mode = new URLSearchParams(window.location.search).get('paiement');
+            var offre = (mode === 'integre' || mode === 'carte') && !config.priceId ? readUrlOffer() : null;
+            if (!offre || !offre.priceId) return false;
+            if (!offreDeposee(offre.slug)) {
+                sessionStorage.setItem(SOUSCRIPTION_KEY, JSON.stringify({
+                    v: 1,
+                    mode: mode,
+                    nom: '',
+                    option: 'offre-speciale',
+                    priceId: offre.priceId,
+                    couponId: offre.couponId,
+                    successUrl: window.location.origin + '/membership/mes-informations',
+                    cancelUrl: offre.page,
+                    paymentMethods: offre.paymentMethods.split(',').filter(Boolean),
+                    page: OFFER_PATH + offre.slug + '?paiement=stripe',
+                    retour: OFFER_PATH + offre.slug
+                }));
+            }
+            return offreDeposee(offre.slug);
+        } catch (e) {
+            return false;
+        }
+    }
+
+    // Page de l'offre que le membre payait sur Ordotype, retrouvée par le serveur dans sa
+    // dernière session Stripe : seul moyen quand il change d'appareil. Lecture seule, et
+    // jamais plus de 3 s d'attente. Même fonction dans paiement/paiement.js.
+    const REPRISE_URL = 'https://checkout.ordotype.fr/.netlify/functions/reprise-paiement';
+    const REPRISE_MAX_MS = 3000;
+    function pageDeReprise() {
+        var fin = Date.now() + REPRISE_MAX_MS;
+        var limite = new Promise(function(resolve) { setTimeout(resolve, REPRISE_MAX_MS, null); });
+        async function chercher() {
+            while (!window.$memberstackDom) {
+                if (Date.now() > fin) return null;
+                await new Promise(function(r) { setTimeout(r, 100); });
+            }
+            var jeton = await window.$memberstackDom.getMemberCookie();
+            if (!jeton) return null;
+            var rep = await fetch(REPRISE_URL, { headers: { Authorization: 'Bearer ' + jeton } });
+            var data = rep.ok ? await rep.json() : null;
+            var page = data && data.page;
+            return typeof page === 'string' && /^\/inscription-offre-speciale\/[a-z0-9-]+$/.test(page) ? page : null;
+        }
+        return Promise.race([chercher().catch(function() { return null; }), limite]);
+    }
+
     // Les clés de la page de l'offre n'ont pas survécu : la fiche ne fixe ni prix
     // ni retour, et `signup-cancel-url` est absent (pas seulement vide).
     const keysLost = !config.priceId && !config.cancelUrl && readStored('signup-cancel-url') === null;
@@ -289,6 +355,14 @@
         track({ event: 'offer_from_url', option: option, offer: fromUrl.slug });
     }
 
+    // Nouvel inscrit d'une offre payée sur Ordotype. Sans laisser cette page dans
+    // l'historique : un « retour » y relancerait le paiement.
+    if (stripeCustomerId && !serverOffer && passerASouscription()) {
+        console.log(PREFIX, 'Paiement sur Ordotype:', SOUSCRIPTION);
+        window.location.replace(SOUSCRIPTION);
+        return;
+    }
+
     // Offre perdue en route, et l'adresse ne suffit pas à la payer. Le serveur
     // appliquerait son prix par défaut sans coupon : le plein tarif, sur une
     // inscription partie d'une page qui promettait une remise. Retour à la page
@@ -310,6 +384,16 @@
             reportLostOffer('retour à ' + new URL(offerPage).pathname);
             trackCheckoutFailure('offer_lost');
             backToOffer(offerPage);
+            return;
+        }
+        // Offre payée sur Ordotype, commencée sur un autre appareil : le serveur la
+        // retrouve. Changer d'appareil est normal : mesuré, sans alerte.
+        var reprise = urlOffer ? null : await pageDeReprise();
+        var pageReprise = reprise && markedOfferPage(reprise);
+        if (pageReprise) {
+            console.warn(PREFIX, 'Offre retrouvée par le serveur:', reprise);
+            track({ event: 'offer_from_server', option: option, offer: reprise.slice(OFFER_PATH.length) });
+            backToOffer(pageReprise);
             return;
         }
         lostWithoutOfferPage = 'pas de page d’offre à rejoindre (' + (referrerPath() || 'sans provenance') + ')';

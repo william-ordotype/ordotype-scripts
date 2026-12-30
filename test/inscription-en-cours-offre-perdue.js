@@ -8,6 +8,8 @@
  * Sans page d’offre, la perte n’est signalée qu’une fois la session au prix par défaut
  * créée : un membre déjà abonné renvoyé ici par sa connexion (refus 409 du serveur)
  * part vers « Mon compte » sans alerte.
+ * Offre payée sur Ordotype (`paiement` dans l'adresse) : l'offre passe à /souscription.
+ * Commencée sur un autre appareil : le serveur la retrouve et ramène à sa page.
  *
  * Usage : node test/inscription-en-cours-offre-perdue.js
  */
@@ -17,7 +19,9 @@ const assert = require('assert');
 const { JSDOM, VirtualConsole } = require('jsdom');
 
 const ROOT = path.resolve(__dirname, '..');
-const SCRIPT = fs.readFileSync(path.join(ROOT, 'inscription-en-cours/auto-checkout.js'), 'utf8');
+// Les renvois par `location.replace` sont notés au lieu d'être tentés.
+const SCRIPT = fs.readFileSync(path.join(ROOT, 'inscription-en-cours/auto-checkout.js'), 'utf8')
+  .replace(/window\.location\.replace\(/g, 'window.__partir(');
 const ORIGIN = 'https://www.ordotype.fr';
 const VALIDATION = ORIGIN + '/inscription-en-cours/validation';
 const PAGE_OFFRE = ORIGIN + '/inscription-offre-speciale/3';
@@ -36,14 +40,18 @@ const REFUS = (corps) => () => ({ ok: false, status: 409, json: () => Promise.re
 const LOGIN = ORIGIN + '/membership/login-ms';
 const COMPTE = ORIGIN + '/membership/compte';
 
-function page({ referrer = PAGE_OFFRE, cles = {}, cms = {}, reporter = true, query = '', reponse = SESSION_OK } = {}) {
+function page({ referrer = PAGE_OFFRE, cles = {}, cms = {}, reporter = true, query = '', reponse = SESSION_OK, reprise = () => ({ page: null }), jeton = 'jeton-du-membre', membre = MEMBRE, depot = null } = {}) {
   const navigations = [];
   const virtualConsole = new VirtualConsole();
   virtualConsole.on('jsdomError', (e) => { if (/navigation/i.test(e.message)) navigations.push(e.message); });
   const dom = new JSDOM('<!doctype html><html><body><a id="checkoutStripe" href="#" class="button hidden">Payer</a></body></html>',
     { url: VALIDATION + query, referrer: referrer || undefined, runScripts: 'outside-only', virtualConsole });
   const w = dom.window;
-  w.localStorage.setItem('_ms-mem', JSON.stringify(MEMBRE));
+  if (membre) w.localStorage.setItem('_ms-mem', JSON.stringify(membre));
+  if (depot) w.sessionStorage.setItem('ordo-paiement-offre', JSON.stringify(depot));
+  w.$memberstackDom = { getMemberCookie: () => Promise.resolve(jeton) };
+  const departs = [];
+  w.__partir = (u) => { departs.push(String(u)); navigations.push(String(u)); };
   for (const [k, v] of Object.entries(cles)) w.localStorage.setItem(k, v);
   w.CMS_CHECKOUT_CONFIG = Object.assign(
     { priceId: '', couponId: '', successUrl: '', cancelUrl: '', paymentMethods: ['sepa_debit', 'card'], option: '' }, cms);
@@ -59,7 +67,12 @@ function page({ referrer = PAGE_OFFRE, cles = {}, cms = {}, reporter = true, que
     w.addEventListener('error', (e) => rapports.push(e.error || new Error(e.message)));
   }
   const calls = [];
+  const reprises = [];
   w.fetch = (url, options) => {
+    if (/\/reprise-paiement$/.test(url)) {
+      reprises.push(options.headers.Authorization);
+      return Promise.resolve().then(reprise).then((corps) => ({ ok: true, status: 200, json: () => Promise.resolve(corps) }));
+    }
     calls.push({ url, body: JSON.parse(options.body) });
     return Promise.resolve(reponse());
   };
@@ -71,7 +84,7 @@ function page({ referrer = PAGE_OFFRE, cles = {}, cms = {}, reporter = true, que
   w.navigator.sendBeacon = () => true;
   const events = () => (w.dataLayer || []);
   const pertes = () => rapports.filter((e) => e && e.name === 'OfferLostBeforeCheckout');
-  return { w, calls, events, rapports, pertes, navigations, urls };
+  return { w, calls, events, rapports, pertes, navigations, urls, departs, reprises };
 }
 
 const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
@@ -236,6 +249,104 @@ test('slug illisible dans l’adresse : ignoré, comportement sans adresse', asy
   assert.strictEqual(calls.length, 1);
   assert.strictEqual(calls[0].body.priceId, '');
   assert.ok(!urls.some((u) => u.includes('reprise-paiement')));
+});
+
+// --- Offre payée sur Ordotype ---
+
+const SLUG = 'offre-le-club-test';
+const CHEMIN = '/inscription-offre-speciale/' + SLUG;
+const URL_INTEGREE = `?offre=${SLUG}&prix=price_club&coupon=COUPON_CLUB&moyens=sepa_debit&paiement=integre`;
+const deposee = (w) => JSON.parse(w.sessionStorage.getItem('ordo-paiement-offre'));
+
+test('nouvel inscrit d’une offre payée sur Ordotype : l’offre passe à /souscription, aucune session créée ici', async () => {
+  for (const cles of [{}, CLES_OFFRE]) {
+    for (const mode of ['integre', 'carte']) {
+      const { w, calls, departs, rapports } = page({ query: URL_INTEGREE.replace('integre', mode), cles });
+      w.eval(SCRIPT);
+      await tick();
+      assert.deepStrictEqual(departs, ['/souscription']);
+      assert.strictEqual(calls.length, 0);
+      assert.strictEqual(rapports.length, 0);
+      assert.deepStrictEqual(deposee(w), {
+        v: 1, mode, nom: '', option: 'offre-speciale', priceId: 'price_club', couponId: 'COUPON_CLUB',
+        successUrl: ORIGIN + '/membership/mes-informations', cancelUrl: ORIGIN + CHEMIN,
+        paymentMethods: ['sepa_debit'], page: CHEMIN + '?paiement=stripe', retour: CHEMIN,
+      });
+    }
+  }
+});
+
+test('offre déjà déposée par sa page : gardée telle quelle ; dépôt d’une autre offre : remplacé', async () => {
+  const depot = { v: 1, mode: 'integre', nom: 'Le Club', priceId: 'price_club', page: CHEMIN + '?paiement=stripe' };
+  let t = page({ query: URL_INTEGREE, depot });
+  t.w.eval(SCRIPT);
+  await tick();
+  assert.deepStrictEqual(t.departs, ['/souscription']);
+  assert.deepStrictEqual(deposee(t.w), depot);
+  t = page({ query: URL_INTEGREE, depot: Object.assign({}, depot, { page: '/inscription-offre-speciale/autre' }) });
+  t.w.eval(SCRIPT);
+  await tick();
+  assert.strictEqual(deposee(t.w).page, CHEMIN + '?paiement=stripe');
+});
+
+test('paramètre absent ou inconnu, prix fixé par la fiche, stockage refusé : page de Stripe comme avant', async () => {
+  for (const [nom, options] of [
+    ['absent', { query: URL_INTEGREE.replace('&paiement=integre', '') }],
+    ['stripe', { query: URL_INTEGREE.replace('integre', 'stripe') }],
+    ['prix de la fiche', { query: URL_INTEGREE, cms: { priceId: 'price_fiche' } }],
+    ['stockage refusé', { query: URL_INTEGREE }],
+  ]) {
+    const { w, calls, departs } = page(options);
+    if (nom === 'stockage refusé') w.Storage.prototype.setItem = () => { throw new Error('refusé'); };
+    w.eval(SCRIPT);
+    await tick();
+    assert.deepStrictEqual(departs, [], nom);
+    assert.strictEqual(calls.length, 1, nom);
+  }
+});
+
+test('autre appareil : le serveur retrouve l’offre, retour à sa page, mesuré, sans alerte ni session', async () => {
+  const { w, calls, departs, events, rapports, reprises } = page({ referrer: LOGIN, reprise: () => ({ page: CHEMIN }) });
+  w.eval(SCRIPT);
+  await tick();
+  assert.deepStrictEqual(reprises, ['Bearer jeton-du-membre']);
+  assert.deepStrictEqual(departs, [ORIGIN + CHEMIN + '?reprise-paiement=1']);
+  assert.strictEqual(calls.length, 0);
+  assert.strictEqual(rapports.length, 0);
+  assert.ok(events().some((e) => e.event === 'offer_from_server' && e.offer === SLUG));
+});
+
+test('reprise vide, en panne, douteuse ou sans jeton : parcours d’avant, perte signalée', async () => {
+  for (const options of [
+    { reprise: () => { throw new Error('réseau'); } }, { reprise: () => ({ page: 'https://exemple.org/x' }) },
+    { reprise: () => ({ page: '/membership/compte' }) }, { reprise: () => null }, { jeton: null },
+  ]) {
+    const { w, calls, departs, pertes } = page(Object.assign({ referrer: LOGIN }, options));
+    w.eval(SCRIPT);
+    await tick();
+    assert.deepStrictEqual(departs, []);
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(pertes().length, 1);
+  }
+});
+
+test('serveur muet : l’attente s’arrête à 3 s, puis parcours d’avant', async () => {
+  const { w, calls, departs } = page({ referrer: LOGIN, reprise: () => new Promise(() => {}) });
+  w.eval(SCRIPT.replace('REPRISE_MAX_MS = 3000', 'REPRISE_MAX_MS = 60'));
+  await tick(20);
+  assert.strictEqual(calls.length, 0);
+  await tick(80);
+  assert.strictEqual(calls.length, 1);
+  assert.deepStrictEqual(departs, []);
+});
+
+test('la reprise n’est demandée que lorsque l’offre est perdue', async () => {
+  for (const options of [{ cles: CLES_OFFRE }, { query: URL_OFFRE }, { cms: { priceId: 'price_fiche' } }, { referrer: PAGE_OFFRE }]) {
+    const { w, reprises } = page(options);
+    w.eval(SCRIPT);
+    await tick();
+    assert.strictEqual(reprises.length, 0, JSON.stringify(options));
+  }
 });
 
 (async () => {
