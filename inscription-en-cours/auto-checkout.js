@@ -361,9 +361,9 @@
         var tirage = window.OrdoPaiementTirage
             ? window.OrdoPaiementTirage({ priceId: config.priceId, couponId: config.couponId, cancelUrl: cancelUrl, paymentMethods: paymentMethods })
             : null;
-        if (!tirage) return false;
-        if (tirage.raison === 'seau') track({ event: 'paiement_etape', etape: 'tirage', raison: tirage.groupe, option: option });
-        return tirage.deposer();
+        // Pas de mesure ici : la page part avant l'arrivée de GTM. Chaque groupe ouvre une session
+        // de Stripe par visite, c'est elle qui se compte.
+        return !!tirage && tirage.deposer();
     }
 
     // Offre payée sur Ordotype. Sans laisser cette page dans l'historique : un « retour » y

@@ -183,8 +183,7 @@ test('/inscription-en-cours, membre tiré : /souscription, sans session de Strip
   const t = await enCours();
   assert.deepStrictEqual([t.partis, t.demandes.length], [['/souscription'], 0]);
   assert.deepStrictEqual([t.depot().priceId, t.depot().option], ['price_prat', 'praticien']);
-  assert.deepStrictEqual(t.mesures(), [['paiement_etape', 'integre', 'praticien']]);
-  assert.deepStrictEqual(t.rapports, []);
+  assert.deepStrictEqual([t.mesures(), t.rapports], [[], []]);
 });
 
 test('/inscription-en-cours, session déjà demandée puis refusée : aucun rejet non traité', async () => {
