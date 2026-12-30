@@ -247,6 +247,45 @@ test('autres offres : plusieurs mois offerts, remise sans fin, sans remise, cent
   assert.strictEqual(texte(t, 'debit-plus-tard'), 'Rien n\'est débité avant le 1er février 2027. Premier prélèvement : 20,93 €.');
 });
 
+// Formes lues dans de vraies sessions du Stripe de test : un code de 100 % ne donne ni essai ni
+// date, et la prochaine échéance vaut 0 € tant qu'il dure.
+const PRATICIEN = Object.assign({}, OFFRE, { priceId: 'price_1R2YXmKEPftl7d7i0KUuy1bP', couponId: 'y9oEPETj', page: '/inscription-en-cours/praticien-sepa?paiement=stripe', retour: '/inscription-non-terminee/praticien-sepa' });
+const REMPLA = Object.assign({}, PRATICIEN, { priceId: 'price_1REohrKEPftl7d7iemVKnl9Y', couponId: 'IJqN4FxB' });
+function gratuitParCode(type, mois) {
+  const s = session({ remise: type ? 3000 : 0, essai: null });
+  s.discountAmounts = [{ percentOff: 100, recurring: type ? { type, durationInMonths: mois } : null }];
+  s.recurring.dueNext.billingCycleAnchor = null;
+  return s;
+}
+
+test('code promo de 100 % sans essai : date et montant du premier prélèvement, avant et après Stripe', async () => {
+  for (const [offre, donnees, titre, date] of [
+    [PRATICIEN, gratuitParCode(null), 'Premier mois offert', '29 janvier 2027'],
+    [REMPLA, gratuitParCode('repeating', 6), '6 premiers mois offerts', '29 juin 2027']
+  ]) {
+    for (const stripeLent of [0, 80]) {
+      const t = await ouvrir({ champsPage: true, offre, donnees, stripeLent, attente: 20 });
+      const controle = () => {
+        assert.ok(texte(t).includes(titre), titre);
+        assert.match(texte(t, 'ligne-jour'), /Aujourd'hui ?0 €/);
+        assert.match(texte(t, 'ligne-suite'), new RegExp(date + ' ?puis chaque mois ?30 €'));
+        assert.ok(!vu(t, 'ligne-apres'));
+        assert.strictEqual(texte(t, 'debit-plus-tard'), 'Rien n\'est débité avant le ' + date + '. Premier prélèvement : 30 €.');
+        assert.strictEqual(texte(t, 'btn'), 'Démarrer la période d\'essai');
+      };
+      controle();
+      await pause(120);
+      controle();
+      assert.deepStrictEqual([t.rapports, t.departs, t.erreurs], [[], [], []]);
+    }
+  }
+});
+
+test('code promo de 100 % sans fin : aucune date inventée, le membre part sur la page de Stripe', async () => {
+  const t = await ouvrir({ donnees: gratuitParCode('forever') });
+  assert.deepStrictEqual(t.departs, ['https://checkout.stripe.com/c/pay/cs_test_repli']);
+});
+
 test('« obligation de paiement » nulle part, aucun jeton ni secret à l\'écran', async () => {
   const interdit = /obligation\s+de\s+paiement/i;
   for (const f of ['paiement/paiement.js', 'paiement/loader.js', 'inscription-offre-speciale/paiement-integre.js', 'test/fixtures/paiement-composant.html']) {
@@ -543,9 +582,12 @@ test('autre appareil : le serveur retrouve la page de l\'offre du membre connect
   assert.deepStrictEqual(t.departs, ['/inscription-offre-speciale/offre-test']);
   assert.deepStrictEqual(t.reprises, ['Bearer jeton-du-membre']);
   assert.strictEqual(t.demandes.length + t.stripeDemande, 0);
+  t = await ouvrir({ offre: null, reprise: () => ({ page: '/inscription-non-terminee/rempla-sepa' }) });
+  assert.deepStrictEqual(t.departs, ['/inscription-non-terminee/rempla-sepa']);
   for (const options of [
     { reprise: () => { throw new Error('réseau'); } }, { reprise: () => ({ page: '//exemple.org' }) },
-    { reprise: () => ({ page: '/membership/compte' }) }, { reprise: () => null }
+    { reprise: () => ({ page: '/membership/compte' }) }, { reprise: () => null },
+    { reprise: () => ({ page: '/inscription-non-terminee/autre-sepa' }) }
   ]) {
     t = await ouvrir(Object.assign({ offre: null }, options));
     assert.deepStrictEqual(t.departs, ['/nos-offres']);
