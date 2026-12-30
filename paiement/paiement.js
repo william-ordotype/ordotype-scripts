@@ -130,8 +130,10 @@
 
   // --- Attente : squelettes ---
 
-  // Même classe que « Mon compte » : couleur, bord et arrondi se règlent dans le Designer.
+  // Même classe que « Mon compte » pour la forme. La couleur est plus soutenue : ici les barres
+  // sont posées sur du blanc, où celle de « Mon compte » ne se voit pas.
   const CLASSE_SQUELETTE = 'compte-v2_squelette';
+  const TEINTE_SQUELETTE = 'background-color:var(--base-200);border-color:transparent;';
   // Longueurs courantes, pour des barres à la taille du texte qui les remplace. Des zéros :
   // jamais un montant plausible avant celui de la session.
   const LONGUEURS = {
@@ -151,7 +153,7 @@
     el.className = CLASSE_SQUELETTE;
     el.setAttribute('data-paie-squelette', '');
     el.setAttribute('aria-hidden', 'true');
-    el.style.cssText = style;
+    el.style.cssText = TEINTE_SQUELETTE + style;
     if (texte) el.textContent = texte;
     return el;
   }
@@ -754,9 +756,10 @@
       '.TermsText': { fontSize: '12px', lineHeight: '17px', color: '#565862' }
     }
   };
+  // `swap` : l'exemple d'IBAN s'affiche tout de suite, sans attendre la police.
   const POLICES = [
-    { family: 'Inter', weight: '400', src: 'url(' + POLICE + '6af301c295b67cc75f93220f-inter-v20-latin-exta-regular.woff2)' },
-    { family: 'Inter', weight: '500', src: 'url(' + POLICE + '6af301cf04510f93ebdfcb61-inter-v20-latin-exta-500.woff2)' }
+    { family: 'Inter', display: 'swap', weight: '400', src: 'url(' + POLICE + '6af301c295b67cc75f93220f-inter-v20-latin-exta-regular.woff2)' },
+    { family: 'Inter', display: 'swap', weight: '500', src: 'url(' + POLICE + '6af301cf04510f93ebdfcb61-inter-v20-latin-exta-500.woff2)' }
   ];
 
   function chargerStripe() {
@@ -979,7 +982,9 @@
   function viderLeCadre() {
     const cadre = champ('iban');
     cadre.textContent = '';
-    cadre.appendChild(barre('position:absolute;left:12px;top:50%;width:55%;height:16px;margin-top:-8px'));
+    const trait = barre('position:absolute;left:12px;top:50%;width:55%;height:16px;margin-top:-8px');
+    cadre.appendChild(trait);
+    pulser(trait);
   }
 
   function preparerLIban() {
@@ -1049,6 +1054,7 @@
   // Ils s'affichent avec la page, sans attendre Stripe.js. L'IBAN n'en fait pas partie : il
   // reste dans un champ de Stripe.
   const CHAMPS = ['nom', 'rue', 'cp', 'ville', 'pays'];
+  const NOS_BLOCS = ['champs-iban', 'champs-adresse', 'mandat'];
   const champ = (nom) => $('champ-' + nom);
   const saisi = (nom) => champ(nom).value.trim();
 
@@ -1176,7 +1182,18 @@
       const el = document.getElementById(id);
       if (el) el.setAttribute('hidden', 'hidden');
     });
-    ['champs-iban', 'champs-adresse', 'mandat'].forEach((nom) => montrer(nom, true));
+    NOS_BLOCS.forEach((nom) => montrer(nom, true));
+  }
+
+  // Écran de la carte, ou navigateur trop ancien pour nos champs : la page peut arriver avec
+  // eux déjà affichés, ils laissent la place au formulaire de Stripe.
+  function laisserLaPlaceAStripe() {
+    NOS_BLOCS.forEach((nom) => montrer(nom, false));
+    Object.keys(PLACES).forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.removeAttribute('hidden');
+      reserverLaPlace(id);
+    });
   }
 
   // Le nom du membre est proposé ; le titulaire du compte peut être quelqu'un d'autre.
@@ -1191,7 +1208,7 @@
   function retirerNosChamps() {
     oublierLaRecherche();
     CHAMPS.forEach((nom) => { if (nom !== 'pays') champ(nom).value = ''; });
-    ['champs-iban', 'champs-adresse', 'mandat'].forEach((nom) => montrer(nom, false));
+    NOS_BLOCS.forEach((nom) => montrer(nom, false));
     const el = document.getElementById('paie-element-paiement');
     if (el) el.removeAttribute('hidden');
   }
@@ -1230,7 +1247,11 @@
     $('champs-adresse').addEventListener('focusout', () => setTimeout(() => { if (connue) proposerLAdresse(connue); }));
 
     const utiles = ['suggestions', 'suggestion', 'suggestion-rue', 'suggestion-ville', 'bloc-ville', 'bloc-pays', 'adresse-main'];
-    if (!utiles.every((nom) => !!$(nom))) return;
+    if (!utiles.every((nom) => !!$(nom))) {
+      montrer('bloc-ville', true);
+      montrer('bloc-pays', true);
+      return;
+    }
     modeleSuggestion = $('suggestion');
     modeleSuggestion.remove();
     enRecherche = true;
@@ -1747,11 +1768,14 @@
   offre = lireOffre();
   maison = !!offre && offre.mode !== 'carte' && champsDeLaPage();
   soignerLesTextes();
+  // Avant ce script, la page dessine ses propres barres et retient les clics dans les champs
+  // (style de la page, dans Webflow) : à partir d'ici, tout vient du script.
+  racine.setAttribute('data-paie-script', '');
   if (maison) {
     poserNosChamps();
     annoncer();
   } else {
-    Object.keys(PLACES).forEach(reserverLaPlace);
+    laisserLaPlaceAStripe();
     dessinerLAttente();
   }
   brancherAide();
