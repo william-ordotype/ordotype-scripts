@@ -126,7 +126,7 @@ async function ouvrir({
   };
   // Champ IBAN seul : prêt sans attendre la session, et muet sur ce qu'il contient.
   const champIban = (options) => {
-    const el = { options, visees: 0, sur: {}, on: (evt, fn) => { el.sur[evt] = fn; }, focus: () => { el.visees += 1; }, destroy: () => { t.poses.push('iban retiré'); },
+    const el = { options, visees: 0, styles: [], sur: {}, on: (evt, fn) => { el.sur[evt] = fn; }, focus: () => { el.visees += 1; }, update: (o) => { el.styles.push(o.style); }, destroy: () => { t.poses.push('iban retiré'); },
       mount: (bloc) => {
         assert.strictEqual(bloc.childNodes.length, 0, 'Stripe demande un bloc vide');
         t.poses.push('iban ' + t.cle);
@@ -836,6 +836,60 @@ test('cadre de l\'IBAN : l\'étiquette et les bords mènent au champ de Stripe',
   assert.ok(vu(t, 'vide-iban'));
   t.iban.sur.blur();
   assert.ok(vu(t, 'vide-iban'), 'le message reste après avoir quitté le champ');
+});
+
+// jsdom ne met rien en page : les mesures du champ « Titulaire » et du cadre IBAN sont données ici.
+function mesurer(t, { police, hauteur, largeur }) {
+  champ(t, 'nom').style.fontSize = police + 'px';
+  Object.defineProperty(champ(t, 'nom'), 'offsetHeight', { configurable: true, value: hauteur });
+  Object.defineProperty(champ(t, 'iban'), 'clientWidth', { configurable: true, value: largeur });
+  champ(t, 'iban').style.padding = '8px 12px';
+}
+const ORDI = { police: 14.7, hauteur: 44, largeur: 424 };
+const TELEPHONE = { police: 16, hauteur: 48, largeur: 300 };
+
+test('IBAN : même taille de texte et même hauteur que le champ voisin, chiffres espacés normalement', async () => {
+  const t = await ouvrir({ champsPage: true, stripeLent: 80, attente: 10 });
+  mesurer(t, ORDI);
+  await pause(120);
+  const { base } = t.iban.options.style;
+  assert.strictEqual(base.fontSize, '14.7px');
+  assert.strictEqual(base.lineHeight, '28px', 'hauteur du voisin, marges du cadre ôtées');
+  assert.strictEqual(base.letterSpacing, '0em');
+  assert.strictEqual(base['::placeholder'].letterSpacing, '0em');
+});
+
+test('IBAN : chiffres resserrés seulement quand le cadre est étroit', async () => {
+  const t = await ouvrir({ champsPage: true, stripeLent: 80, attente: 10 });
+  mesurer(t, TELEPHONE);
+  await pause(120);
+  const { base } = t.iban.options.style;
+  assert.strictEqual(base.fontSize, '16px');
+  assert.strictEqual(base.letterSpacing, '-0.025em');
+  assert.strictEqual(base['::placeholder'].letterSpacing, '-0.05em');
+});
+
+test('IBAN : la taille suit la fenêtre, sans rien envoyer quand elle n\'a pas changé', async () => {
+  const t = await ouvrir({ champsPage: true, stripeLent: 80, attente: 10 });
+  mesurer(t, ORDI);
+  await pause(120);
+  const redimensionner = async () => { for (let i = 0; i < 3; i += 1) t.w.dispatchEvent(new t.w.Event('resize')); await pause(220); };
+  await redimensionner();
+  assert.deepStrictEqual(t.iban.styles, [], 'mêmes mesures : rien à changer');
+  mesurer(t, TELEPHONE);
+  await redimensionner();
+  assert.strictEqual(t.iban.styles.length, 1, 'une seule mise à jour par changement');
+  assert.strictEqual(t.iban.styles[0].base.fontSize, '16px');
+  assert.strictEqual(t.iban.styles[0].base.letterSpacing, '-0.025em');
+  assert.deepStrictEqual(t.poses, ['iban pk_test_x'], 'le champ n\'est pas reposé : la saisie est gardée');
+  assert.deepStrictEqual(t.erreurs, []);
+});
+
+test('texte du mandat SEPA : entier, sous le bouton', async () => {
+  const t = await ouvrir({ champsPage: true });
+  assert.ok(vu(t, 'mandat'));
+  assert.ok($(t, 'btn').compareDocumentPosition($(t, 'mandat')) & t.w.Node.DOCUMENT_POSITION_FOLLOWING);
+  assert.match(texte(t, 'mandat'), /^En confirmant votre paiement par prélèvement SEPA, .*délai de 8 semaines.* dans les 2 jours précédant leur réalisation\.$/);
 });
 
 test('champ IBAN qui ne se charge pas : page de Stripe à la place', async () => {

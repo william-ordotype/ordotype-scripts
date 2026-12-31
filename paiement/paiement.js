@@ -1026,26 +1026,36 @@
 
   // L'IBAN se tape chez Stripe, dans son iframe : la page sait si le champ est vide ou complet,
   // jamais ce qu'il contient. Le cadre, l'étiquette et les messages sont ceux de la page.
-  // Hauteur de ligne : l'intérieur du cadre (48 px, moins les marges et les bords).
-  const STYLE_IBAN = {
-    base: {
-      color: '#0c0e16', fontFamily: 'Inter, Arial, sans-serif', fontSize: '16px',
-      // Un IBAN français entier tient dans le champ sur un téléphone de 375 px ; l'exemple,
-      // tout en zéros, est plus large.
-      letterSpacing: '-0.025em', lineHeight: '30px',
-      '::placeholder': { color: '#6d6e73', letterSpacing: '-0.05em' }
-    },
-    invalid: { color: '#0c0e16' }
-  };
+  // L'iframe n'hérite de rien : la taille du texte et la hauteur du champ, qui suivent la
+  // largeur de la fenêtre, sont lues sur le champ voisin.
+  function styleDeLIban() {
+    const cadre = getComputedStyle(champ('iban'));
+    const somme = (...noms) => noms.reduce((total, nom) => total + (parseFloat(cadre[nom]) || 0), 0);
+    const taille = parseFloat(getComputedStyle(champ('nom')).fontSize) || 16;
+    const haut = (champ('nom').offsetHeight || somme('minHeight')) - somme('paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth');
+    const large = champ('iban').clientWidth - somme('paddingLeft', 'paddingRight');
+    // Un IBAN français entier tient dans un cadre étroit, comme sur un téléphone de 375 px, à
+    // condition de resserrer les lettres ; l'exemple, tout en zéros, est plus large.
+    const serre = large < 20 * taille;
+    return {
+      base: {
+        color: '#0c0e16', fontFamily: 'Inter, Arial, sans-serif', fontSize: taille + 'px',
+        letterSpacing: serre ? '-0.025em' : '0em', lineHeight: (haut > taille ? haut : 30) + 'px',
+        '::placeholder': { color: '#6d6e73', letterSpacing: serre ? '-0.05em' : '0em' }
+      },
+      invalid: { color: '#0c0e16' }
+    };
+  }
   const IBAN_VIDE = { empty: true, complete: false };
   let champIban = null;
+  let styleIban = '';
   let etatIban = IBAN_VIDE;
   let ibanPret = false;
 
   function viderLeCadre() {
     const cadre = champ('iban');
     cadre.textContent = '';
-    const trait = barre('position:absolute;left:12px;top:50%;width:55%;height:16px;margin-top:-8px');
+    const trait = barre('position:absolute;left:.75rem;top:50%;width:55%;height:1rem;margin-top:-.5rem');
     cadre.appendChild(trait);
     pulser(trait);
   }
@@ -1058,13 +1068,28 @@
     [cadre, etiquette].forEach((el) => {
       if (el) el.addEventListener('click', () => { if (champIban) champIban.focus(); });
     });
+    let minuteur = null;
+    window.addEventListener('resize', () => {
+      clearTimeout(minuteur);
+      minuteur = setTimeout(ajusterLIban, 150);
+    });
+  }
+
+  function ajusterLIban() {
+    if (!champIban) return;
+    const style = styleDeLIban();
+    if (JSON.stringify(style) === styleIban) return;
+    styleIban = JSON.stringify(style);
+    champIban.update({ style });
   }
 
   function monterLIban(stripe) {
     return new Promise((resolve, reject) => {
       const cadre = champ('iban');
+      const style = styleDeLIban();
+      styleIban = JSON.stringify(style);
       const element = stripe.elements({ locale: 'fr', fonts: POLICES }).create('iban', {
-        supportedCountries: ['SEPA'], placeholderCountry: 'FR', hideIcon: true, style: STYLE_IBAN
+        supportedCountries: ['SEPA'], placeholderCountry: 'FR', hideIcon: true, style
       });
       const bloc = document.createElement('div');
       cadre.appendChild(bloc);
