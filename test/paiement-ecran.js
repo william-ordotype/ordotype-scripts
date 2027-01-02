@@ -60,7 +60,7 @@ const pause = (ms = 15) => new Promise((r) => setTimeout(r, ms));
 
 async function ouvrir({
   offre = OFFRE, donnees = session(), maintenant = '2026-12-29T10:00:00Z', client = 'cus_test',
-  delai = 0, stripeJs = 'ok', stripeLent = 0, attente = 40, repond = (corps) => (corps.integre ? INTEGREE(connue) : HEBERGEE()),
+  delai = 0, beacon = 'ok', stripeJs = 'ok', stripeLent = 0, attente = 40, repond = (corps) => (corps.integre ? INTEGREE(connue) : HEBERGEE()),
   validation = () => ({ type: 'success' }), confirmation = () => ({ type: 'success' }), champs = 'ready', loadActions = null,
   champsPage = false, uneLigne = false, connue = null, adresses = () => [], compte = () => ({ paymentMethod: { id: 'pm_test' } }), adresse = () => ({ type: 'success' }), membre = {}, identifie = true, reprise = () => ({ page: null })
 } = {}) {
@@ -89,9 +89,11 @@ async function ouvrir({
     report: (c, e) => t.rapports.push(c + ' ' + e.name + ' ' + e.message),
     reportNetwork: (c, e) => t.rapports.push(c + ' ' + e.name + ' ' + e.message)
   };
+  w.Blob = class { constructor(parties, { type }) { this.texte = parties.join(''); this.type = type; } };
   w.navigator.sendBeacon = (url, corps) => {
     if (/\/client-beacon$/.test(url)) t.balises.push(JSON.parse(corps));
-    else t.paniers.push(url);
+    else if (beacon === 'jette') throw new Error('beacon');
+    else t.paniers.push({ url_appelee: url, typeCorps: corps.type, ...JSON.parse(corps.texte) });
     return true;
   };
   w.fetch = (url, options) => {
@@ -511,12 +513,42 @@ test('clé publique différente de celle du serveur : champs reposés avec la si
   assert.ok(!t.rapports[0].includes('pk_'));
 });
 
+test('formulaire affiché : le panier est signalé une fois, avec une adresse qui ramène à l\'offre', async () => {
+  const t = await ouvrir();
+  assert.ok(actif(t));
+  assert.strictEqual(t.paniers.length, 1);
+  const [p] = t.paniers;
+  assert.match(p.url_appelee, /\/notify-webhook$/);
+  assert.deepStrictEqual([p.type, p.typeCorps], ['abandon-cart', 'text/plain']);
+  assert.strictEqual(p.checkoutSessionId, 'cs_test_a1b2');
+  assert.strictEqual(p.url, 'https://checkout.ordotype.fr/panier/cs_test_a1b2/' + OFFRE.option);
+  assert.deepStrictEqual([p.stripeCustomerId, p.memberstackUserId, p.option, p.priceId], ['cus_test', 'mem_test', OFFRE.option, OFFRE.priceId]);
+  assert.ok(!JSON.stringify(p).includes('secret_'));
+  assert.deepStrictEqual(t.departs, []);
+});
+
+test('signal du panier en panne : le formulaire reste utilisable, et c\'est signalé', async () => {
+  const t = await ouvrir({ beacon: 'jette' });
+  assert.ok(actif(t));
+  assert.deepStrictEqual(t.departs, []);
+  assert.deepStrictEqual(etapes(t), ['formulaire_affiche']);
+  assert.strictEqual(t.rapports.length, 1, JSON.stringify(t.rapports));
+  assert.match(t.rapports[0], /panier/);
+});
+
+test('déjà abonné : aucun panier signalé', async () => {
+  const t = await ouvrir({ repond: () => reponse(409, { error: 'already-subscribed', reason: 'already-subscribed', eligible: false }) });
+  assert.strictEqual(t.paniers.length, 0);
+  assert.deepStrictEqual(t.departs, [OFFRE.page]);
+});
+
 test('Stripe.js bloqué : page de Stripe, un seul repli', async () => {
   const t = await ouvrir({ stripeJs: 'bloqué' });
   assert.deepStrictEqual(t.demandes.map((d) => 'integre' in d.corps), [true, false]);
   assert.ok(!t.demandes[1].headers.Authorization);
   assert.deepStrictEqual(t.departs, ['https://checkout.stripe.com/c/pay/cs_test_repli']);
   assert.strictEqual(t.paniers.length, 1);
+  assert.strictEqual(t.paniers[0].url, 'https://checkout.stripe.com/c/pay/cs_test_repli');
   assert.ok(vu(t, 'attente-repli') && !vu(t, 'attente'));
   assert.deepStrictEqual(etapes(t), ['repli']);
   assert.strictEqual(t.rapports.length, 1);

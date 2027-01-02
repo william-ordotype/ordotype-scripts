@@ -47,7 +47,12 @@ async function page({
     const w = dom.window;
     if (w.Date === Date) throw new Error('horloge partagée avec le test');
     const horloge = { t: T0 };
-    w.Date.now = () => horloge.t;
+    // `new Date()` aussi suit l'horloge du test : sinon les durées se comptent depuis le vrai jour.
+    const DateReelle = w.Date;
+    w.Date = class extends DateReelle {
+      constructor(...args) { super(...(args.length ? args : [horloge.t])); }
+      static now() { return horloge.t; }
+    };
     const minuteries = [];
     w.setTimeout = (fn, ms) => { minuteries.push({ fn, ms }); return minuteries.length; };
     // Chaque minuterie ne part qu'une fois.

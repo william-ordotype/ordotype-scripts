@@ -49,6 +49,7 @@
   const REPRISE_MAX_MS = 3000;
   const PAGES_DE_REPRISE = /^\/(inscription-offre-speciale\/[a-z0-9-]+|inscription-non-terminee\/(praticien|rempla)-sepa)$/;
   const ABANDON_URL = 'https://pricing.ordotype.fr/.netlify/functions/notify-webhook';
+  const PANIER_URL = 'https://checkout.ordotype.fr/panier/';
   const BALISE_URL = 'https://webhooks.ordotype.fr/.netlify/functions/client-beacon';
   const STRIPE_JS = 'https://js.stripe.com/clover/stripe.js';
   // Clé publique de Stripe, la même que celle du serveur : elle permet d'afficher les
@@ -442,16 +443,15 @@
     return data;
   }
 
-  // --- Repli : page de paiement de Stripe ---
-
-  // Relance des paniers abandonnés, comme shared/stripe-checkout.js.
+  // Relance des paniers abandonnés, comme shared/stripe-checkout.js. Une session intégrée n'a
+  // pas d'adresse chez Stripe : celle du panier ramène à la page de l'offre.
   function signalerPanier(client, session) {
     const ms = window.OrdoMemberstack || {};
     const data = JSON.stringify({
       type: 'abandon-cart',
       timestamp: new Date().toISOString(),
       checkoutSessionId: session.sessionId,
-      url: session.url,
+      url: session.url || PANIER_URL + session.sessionId + '/' + offre.option,
       stripeCustomerId: client,
       memberstackUserId: ms.memberId || null,
       memberstackEmail: ms.email || null,
@@ -465,6 +465,8 @@
     });
     if (navigator.sendBeacon) navigator.sendBeacon(ABANDON_URL, new Blob([data], { type: 'text/plain' }));
   }
+
+  // --- Repli : page de paiement de Stripe ---
 
   let repliEnCours = false;
   async function repli(client, raison, contexte) {
@@ -1850,6 +1852,12 @@
       auClic = validation.valider;
       bouton('pret');
       etape('formulaire_affiche');
+      // Ici seulement : avant, un repli signalerait le même panier une seconde fois.
+      try {
+        signalerPanier(client, reponse);
+      } catch (err) {
+        report('panier', err);
+      }
       track({ event: 'stripe_signup_click', checkoutSessionId: reponse.sessionId });
       if (!clicEnAttente) return;
       clicEnAttente = false;
